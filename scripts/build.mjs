@@ -1,0 +1,11 @@
+import {readFile,writeFile} from 'node:fs/promises';
+import {build} from 'esbuild';
+const pkg=JSON.parse(await readFile('package.json','utf8'));
+const lock=JSON.parse(await readFile('package-lock.json','utf8'));
+if(lock.version!==pkg.version||lock.packages?.['']?.version!==pkg.version)throw Error('package.json と package-lock.json のバージョンが一致しません');
+const notes=JSON.parse(await readFile('release-notes.json','utf8'));
+if(!Array.isArray(notes)||!notes.length||notes[0].version!==pkg.version||new Set(notes.map(n=>n.version)).size!==notes.length||notes.some(n=>!/^\d+\.\d+\.\d+$/.test(n.version)||typeof n.title!=='string'||!n.title||!Array.isArray(n.changes)||!n.changes.length||n.changes.some(c=>typeof c!=='string'||!c)))throw Error('release-notes.json と package.json のバージョン・履歴を確認してください');
+const html=await readFile('index.html','utf8');
+const generated=html.replace(/app\.bundle\.js\?v=[0-9.]+/,'app.bundle.js?v='+pkg.version);
+if(generated!==html)await writeFile('index.html',generated);
+await build({entryPoints:['app.js'],outfile:'app.bundle.js',bundle:true,format:'iife',platform:'browser',target:'es2022',minify:true,legalComments:'inline'});

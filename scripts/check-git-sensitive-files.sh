@@ -13,7 +13,7 @@ git ls-files -z | while IFS= read -r -d '' FILE; do
   esac
 
   case "$FILE" in
-    .gitignore|.githooks/*|sample-document.txt|\
+    .gitignore|.githooks/*|scripts/e2e-atlas.py|\
     *.js|*.mjs|*.cjs|*.ts|*.tsx|*.jsx|\
     *.html|*.css|*.svg|*.ico|\
     *.json|*.md|*.sh|*.yml|*.yaml|*.toml)

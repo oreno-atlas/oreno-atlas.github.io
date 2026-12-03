@@ -1,11 +1,19 @@
 {
   "name": "atlas",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "dependencies": {
+    "@azure/msal-browser": "5.30.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check app.js && node --check server.mjs",
-    "test": "npm run check && node smoke.mjs && node startup.mjs"
+    "build": "node scripts/build.mjs",
+    "check": "node --check app.js && node --check cloud.js && node --check graph.js && node --check vault.js && node --check server.mjs",
+    "test": "npm run check && node smoke.mjs && node startup.mjs && node cloud-test.mjs",
+    "verify": "npm run build && npm test"
   }
 }
