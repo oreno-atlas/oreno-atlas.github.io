@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bash scripts/check-git-sensitive-files.sh
+gitleaks git --staged --redact
