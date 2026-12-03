@@ -1,0 +1,3 @@
+Atlas — Sample Document
+This is a fictional document for testing file upload and preview.
+No personal information is included.

@@ -1,0 +1,38 @@
+# OS/editor
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/
+*.swp
+# Dependencies and generated test/build output
+node_modules/
+coverage/
+playwright-report/
+test-results/
+*.log
+# Local credentials/configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+# Local user data / backups / imports / exports
+local-data/
+data/
+private/
+uploads/
+exports/
+backups/
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.csv
+*.zip
+*.enc
+*.sqlite*
+*.db

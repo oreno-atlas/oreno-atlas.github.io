@@ -1,0 +1,11 @@
+{
+  "name": "atlas",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check app.js && node --check server.mjs",
+    "test": "npm run check && node smoke.mjs && node startup.mjs"
+  }
+}
