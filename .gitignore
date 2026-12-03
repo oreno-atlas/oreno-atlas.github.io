@@ -36,3 +36,6 @@ backups/
 *.enc
 *.sqlite*
 *.db
+
+__pycache__/
+*.pyc

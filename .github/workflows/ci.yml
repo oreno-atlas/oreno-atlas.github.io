@@ -30,8 +30,23 @@ jobs:
       - name: Check tracked files
         run: bash scripts/check-git-sensitive-files.sh
 
-      - name: Run tests
-        run: npm test
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build and test
+        run: |
+          npm run verify
+          git diff --exit-code -- app.bundle.js index.html
+
+      - name: Browser E2E
+        run: |
+          python3 -m venv "$RUNNER_TEMP/atlas-e2e"
+          "$RUNNER_TEMP/atlas-e2e/bin/pip" install playwright==1.57.0
+          "$RUNNER_TEMP/atlas-e2e/bin/python" -m playwright install --with-deps chromium
+          "$RUNNER_TEMP/atlas-e2e/bin/python" scripts/e2e-atlas.py
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high
 
       - name: Scan Git history
         run: |
@@ -39,4 +54,4 @@ jobs:
             --user "$(id -u):$(id -g)" \
             -v "$PWD:/repo:ro" \
             ghcr.io/gitleaks/gitleaks@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
-            git --redact --log-opts="--all" /repo
+            git --config /repo/.gitleaks.toml --redact --log-opts="--all" /repo

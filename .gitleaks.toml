@@ -1,0 +1,13 @@
+# Extend the built-in rules. The only exception is an exact non-secret SDK expression.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "MSAL 5.30.0 public OIDC scopes constant reference in generated bundle"
+  condition = "AND"
+  paths = ['''^app\.bundle\.js$''']
+  regexTarget = "match"
+  regexes = ['''^I\.JsonWebTokenTypes,xM=I\.OIDC_DEFAULT_SCOPES;?$''']

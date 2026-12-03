@@ -1,0 +1,106 @@
+import {PublicClientApplication} from '@azure/msal-browser';
+import {broadcastResponseToMainFrame} from '@azure/msal-browser/redirect-bridge';
+import {Graph,GraphError} from './graph.js';
+import {derive,freshSalt,envelope,sealJSON,openJSON,seal,unseal,rememberScope,remembered,remember,forget} from './vault.js';
+export const CLIENT='atlas-client-id',PIN='atlas-account',EVENT='atlas-session-event',AUTH_REV='atlas-auth-revision',INTENT='atlas-redirect-intent',SCOPES=['Files.ReadWrite.AppFolder'];
+const AUTO_RECONNECT='atlas-startup-reconnect';
+const lockMarker=scope=>'atlas-manually-locked:'+scope;
+const enc=new TextEncoder(), uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const defaults={docs:['雇用・労働','保険','契約','証明書','保証書','その他'],history:['学歴','職歴','業務経歴','資格','居住歴','その他'],assets:['家電','デバイス','車両','その他']};
+export const emptyGeneral=()=>({schema:1,categories:{assets:[...defaults.assets]},assets:[],manuals:[]});
+export const emptyVault=()=>({schema:1,categories:{docs:[...defaults.docs],history:[...defaults.history]},docs:[],history:[],assetLinks:{}});
+const copy=x=>structuredClone(x), json=x=>JSON.stringify(x);
+const as=(x,keys)=>{if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!keys.includes(k)))throw Error('保存データの形式が不正です');return x};
+const str=x=>typeof x==='string', fullDate=x=>x===''||str(x)&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&!Number.isNaN(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x, month=x=>str(x)&&/^\d{4}-(0[1-9]|1[0-2])$/.test(x), purchase=x=>x===''||fullDate(x)||month(x)||str(x)&&/^\d{4}$/.test(x), amount=x=>x===''||str(x)&&/^\d+(?:\.\d+)?$/.test(x)&&Number.isFinite(Number(x)), period=x=>amount(x)&&(x===''||Number(x)>0), arr=x=>Array.isArray(x), id=x=>str(x)&&uuid.test(x), ids=x=>arr(x)&&x.every(id), strings=x=>arr(x)&&x.length>0&&x.every(str);
+const check=(ok)=>{if(!ok)throw Error('保存データの形式が不正です')};
+function fields(x,required,optional=[]){as(x,[...required,...optional]);check(required.every(k=>str(x[k]))&&optional.every(k=>x[k]===undefined||str(x[k])));return x}
+function records(xs,fn){check(arr(xs));const seen=new Set();for(const x of xs){check(id(x?.id)&&!seen.has(x.id));seen.add(x.id);fn(x)}return xs}
+function docs(xs,storage){records(xs,d=>{as(d,['id','title','cat','issuer','owner','review','notes','links','favorite','versions','storage','recordedAt']);check(d.storage===storage&&['title','cat','review','notes'].every(k=>str(d[k]))&&['issuer','owner','recordedAt'].every(k=>d[k]===undefined||str(d[k]))&&ids(d.links)&&(d.favorite===undefined||typeof d.favorite==='boolean'));check(fullDate(d.review));if(storage==='manual')check(d.cat==='取扱説明書'&&d.links.length===0);records(d.versions,v=>{as(v,['id','title','start','end','issued','notes','files','recordedAt']);check(['title','issued','notes'].every(k=>str(v[k]))&&(v.recordedAt===undefined||str(v.recordedAt)));check(fullDate(v.start??'')&&fullDate(v.end??'')&&fullDate(v.issued));records(v.files,f=>{as(f,['id','name','size']);check(str(f.name)&&/\.(pdf|png|jpe?g|webp|txt)$/i.test(f.name)&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=30*1024*1024)})})})}
+export function validateGeneral(g){as(g,['schema','categories','assets','manuals','instructions']);if(g.instructions!==undefined)records(g.instructions,x=>{fields(x,['id','title','body','updatedAt']);check(x.title.trim().length>0&&x.title.length<=200&&x.body.length<=200000&&Number.isFinite(Date.parse(x.updatedAt))) });check(g.schema===1);as(g.categories,['assets']);check(strings(g.categories.assets));docs(g.manuals,'manual');records(g.assets,a=>{as(a,['id','title','cat','maker','model','status','purchase','end','price','shop','warranty','standard','target','notes','links','tasks','events']);check(['title','cat','model','status','purchase','end','price','shop','warranty','standard','target','notes'].every(k=>str(a[k]))&&(a.maker===undefined||str(a.maker))&&ids(a.links));check(purchase(a.purchase)&&fullDate(a.end)&&fullDate(a.warranty)&&amount(a.price)&&period(a.target)&&period(a.standard)&&['使用中','保管中','譲渡済み','売却済み','廃棄済み'].includes(a.status));records(a.tasks,t=>{fields(t,['id','title','interval','last','next','notes']);check(period(t.interval)&&fullDate(t.last)&&fullDate(t.next))});records(a.events,e=>{fields(e,['id','title','date','type','cost','notes']);check(fullDate(e.date)&&e.date&&amount(e.cost))})});return g}
+export function validateVault(v){as(v,['schema','categories','docs','history','assetLinks']);check(v.schema===1);as(v.categories,['docs','history']);check(strings(v.categories.docs)&&strings(v.categories.history)&&!v.categories.docs.includes('取扱説明書'));docs(v.docs,'vault');records(v.history,h=>{as(h,['id','title','cat','date','end','notes','links']);check(['title','cat','date','end','notes'].every(k=>str(h[k]))&&ids(h.links)&&month(h.date)&&(h.end===''||month(h.end)))});check(v.assetLinks&&typeof v.assetLinks==='object'&&!arr(v.assetLinks)&&Object.entries(v.assetLinks).every(([k,x])=>id(k)&&ids(x)));return v}
+export function view(g,v){g=g||emptyGeneral();return {schema:1,categories:{assets:copy(g.categories.assets),docs:['取扱説明書',...(v?.categories.docs||[])],history:copy(v?.categories.history||defaults.history)},docs:copy([...g.manuals,...(v?.docs||[])]),history:copy(v?.history||[]),instructions:copy(g.instructions||[]),assets:copy(g.assets).map(a=>({...a,links:[...a.links,...(v?.assetLinks[a.id]||[])]}))}}
+// Explicit storage class, never derived from editable category name.
+export function split(s,g,v){const general={schema:1,categories:{assets:copy(s.categories.assets)},manuals:copy(s.docs.filter(d=>d.storage==='manual')),assets:copy(s.assets).map(a=>({...a,links:a.links.filter(l=>s.docs.some(d=>d.storage==='manual'&&d.id===l))}))};if(g?.instructions!==undefined||s.instructions?.length)general.instructions=copy(s.instructions||[]);validateGeneral(general);if(!v)return {general,vault:null};const knownVault=new Set(s.docs.filter(d=>d.storage==='vault').map(d=>d.id));const assetLinks=Object.fromEntries(Object.entries(v.assetLinks).map(([k,links])=>[k,links.filter(l=>knownVault.has(l))]).filter(([,links])=>links.length));for(const a of s.assets){const links=a.links.filter(l=>s.docs.some(d=>d.storage==='vault'&&d.id===l));if(links.length)assetLinks[a.id]=links;else delete assetLinks[a.id]};const vault={schema:1,categories:{docs:s.categories.docs.filter(c=>c!=='取扱説明書'),history:copy(s.categories.history)},docs:copy(s.docs.filter(d=>d.storage==='vault')),history:copy(s.history),assetLinks};return {general,vault:validateVault(vault)}}
+const canonical=x=>JSON.stringify(x,(_,value)=>value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
+export function changedRegions(parts,g,v){return ['general','vault'].filter(k=>parts[k]!==null&&canonical(parts[k])!==canonical(k==='general'?g:v))}
+export const rootURL=()=>`${location.origin}/`;
+export async function bridgeIfNeeded(){const has=[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has('state'));if(has){await broadcastResponseToMainFrame();return true}if(window!==window.top)return true;return false}
+// MSAL error codes, not arbitrary Graph/network errors, decide if interactive
+// recovery could help. A bounded wait prevents an endless startup spinner.
+const authKind=e=>{const code=[e?.errorCode,e?.subError,e?.name].filter(x=>typeof x==='string').join(' ').toLowerCase();return /interaction_required|login_required|consent_required|no_tokens_found|no_account_error|no_account_in_silent_request|no_account_found|invalid_grant|user_login_required|interactionrequiredautherror|silent_sso_error/.test(code)?'interaction':/timeout|timed_out|monitor_window|iframe_bridge/.test(code)?'timeout':'other'};
+const authRecoverable=e=>authKind(e)!=='other';
+function claimRecovery(marker){try{if(sessionStorage.getItem(AUTO_RECONNECT)===marker)return false;sessionStorage.setItem(AUTO_RECONNECT,marker);return true}catch{return false}}
+async function silent(run,guard){let timer,active=true;const check=()=>{if(!active)throw Object.assign(Error('Microsoft認証がタイムアウトしました'),{errorCode:'auth_timeout'});guard()};try{return await Promise.race([(async()=>{check();try{const r=await run();check();return r}catch(e){check();if(authKind(e)!=='timeout'||e.errorCode==='auth_timeout')throw e}const r=await run();check();return r})(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Microsoft認証がタイムアウトしました'),{errorCode:'auth_timeout'})),30000)})])}finally{active=false;clearTimeout(timer)}}
+export class Cloud{
+ constructor({storage=localStorage,makeAuth=config=>new PublicClientApplication(config),makeGraph=(token,guard)=>new Graph(token,guard)}={}){this.storage=storage;this.makeAuth=makeAuth;this.makeGraph=makeGraph;this.epoch=0;this.vaultEpoch=0;this.clear()}
+ clear(){this.epoch++;this.vaultEpoch++;this.auth=null;this.account=null;this.graph=null;this.general=null;this.vault=null;this.key=null;this.salt=null;this.scope=null;this.refs={general:null,vault:null};this.parents={general:null,vault:null};this.vaultExists=null;this.ready=false}
+ get client(){return this.storage.getItem(CLIENT)||''}
+ async setClient(id){if(!uuid.test(id))throw Error('Client IDを確認してください');if(id!==this.client){const scope=this.scope,old=this.client,pinned=this.storage.getItem(PIN);this.clear();this.storage.removeItem(PIN);this.storage.setItem(CLIENT,id);this.storage.setItem(AUTH_REV,crypto.randomUUID());sessionStorage.removeItem(AUTO_RECONNECT);this.signal('account');if(pinned)await forget(scope||await rememberScope(old,pinned))}}
+ signal(type){try{this.storage.setItem(EVENT,`${type}:${crypto.randomUUID()}`)}catch{}}
+ // A remembered identity is distinct from a cached token. Never silently select
+ // a different account, and never start a fresh login after explicit sign-out.
+ get hasAccount(){return !!this.storage.getItem(PIN)}
+ async init({startup=false,interactive=false}={}){
+  this.clear();const epoch=this.epoch,client=this.client,pinned=this.storage.getItem(PIN),rev=this.storage.getItem(AUTH_REV);
+  const guard=()=>{if(epoch!==this.epoch||client!==this.client||rev!==this.storage.getItem(AUTH_REV))throw Error('接続が変更されました')};
+  if(!client)return false;
+  const auth=this.makeAuth({auth:{clientId:client,authority:'https://login.microsoftonline.com/consumers',redirectUri:rootURL(),postLogoutRedirectUri:rootURL(),navigateToLoginRequestUrl:false},cache:{cacheLocation:'localStorage'}});
+  await auth.initialize();guard();this.auth=auth;
+  const result=await auth.handleRedirectPromise({navigateToLoginRequestUrl:false});guard();
+  let account=result?.account||null;
+  if(account){let intent;try{intent=JSON.parse(sessionStorage.getItem(INTENT)||'null')}catch{}sessionStorage.removeItem(INTENT);
+   if(!intent||intent.rev!==rev||intent.client!==client||(intent.expected&&intent.expected!==account.homeAccountId))throw Error('Microsoft認証の接続先が変更されました。再接続してください');
+   if(pinned!==account.homeAccountId){this.storage.setItem(PIN,account.homeAccountId);this.signal('account')}
+  }else if(pinned)account=auth.getAllAccounts().find(a=>a.homeAccountId===pinned)||null;
+  const expected=account?.homeAccountId||pinned;
+  const accountGuard=()=>{guard();if(this.storage.getItem(PIN)!==expected)throw Error('Microsoftアカウントが変更されました')};
+  const accept=r=>{accountGuard();if(!r?.accessToken||r.account?.homeAccountId!==expected)throw Error('同じMicrosoftアカウントで再接続してください');return r};
+  // Startup only: one automatic top-level recovery per failed chain. The
+  // session marker survives the redirect, and clears only after successful auth.
+  const recover=async error=>{accountGuard();if(!authRecoverable(error))throw error;
+   const marker=client+':'+expected;
+   if(interactive||startup&&!result?.account&&globalThis.navigator?.onLine!==false&&claimRecovery(marker)){
+    await this.redirect(auth,account,false,expected);return 'redirecting';
+   }this.clear();this.auth=auth;this.account=account;throw Error('Microsoftへの再接続が必要です');
+  };
+  if(!expected){if(interactive){await this.redirect(auth,null,false,null);return 'redirecting'}return false}
+  this.account=account;
+  // Finance-style recovery of a missing MSAL account from an existing session.
+  // A returned different identity is rejected, even if Microsoft SSO succeeds.
+  if(!account){try{account=accept(await silent(()=>auth.ssoSilent({scopes:SCOPES}),accountGuard)).account}catch(error){return recover(error)}}
+  accountGuard();auth.setActiveAccount(account);this.account=account;
+  this.scope=await rememberScope(client,account.homeAccountId);accountGuard();
+  const token=async(forceRefresh=false)=>accept(await silent(()=>auth.acquireTokenSilent({scopes:SCOPES,account,...(forceRefresh?{forceRefresh:true}:{})}),accountGuard)).accessToken;
+  try{await token(interactive)}catch(error){return recover(error)}
+  this.graph=this.makeGraph(()=>token(),accountGuard);
+  try{
+   try{await this.load()}catch(error){
+    // A rejected Graph token during loading is safe to retry once. Never
+    // repeat a mutation or an ambiguous write as part of authentication.
+    if(!(error instanceof GraphError)||error.status!==401)throw error;
+    await token(true);accountGuard();await this.load();
+   }
+  }catch(error){if(authRecoverable(error))return recover(error);throw error}
+  accountGuard();try{sessionStorage.removeItem(AUTO_RECONNECT)}catch{}return true;
+ }
+ async redirect(auth,account,select,expected){
+  const client=this.client,previous=this.storage.getItem(PIN),scope=this.scope;this.clear();
+  // Reconnecting the same account is not an account change. Keep its key and
+  // avoid locking other tabs. Changing identity invalidates pending callbacks.
+  let rev=this.storage.getItem(AUTH_REV);if(select||!expected||!rev){rev=crypto.randomUUID();this.storage.setItem(AUTH_REV,rev)}
+  if(select){this.storage.removeItem(PIN);sessionStorage.removeItem(AUTO_RECONNECT)}
+  sessionStorage.setItem(INTENT,JSON.stringify({rev,client,expected}));
+  if(select||!expected)this.signal('account');
+  if(select&&previous)await forget(scope||await rememberScope(client,previous));
+  await auth.loginRedirect({scopes:SCOPES,...(select?{prompt:'select_account'}:account?.username?{loginHint:account.username}:{})});
+ }
+ async login(select=false){if(!select)return this.init({interactive:true});if(!this.auth){try{await this.init()}catch(e){if(!this.auth)throw e}}if(!this.auth)throw Error('Client IDを登録してください');await this.redirect(this.auth,this.account,true,null);return 'redirecting'}
+ async logout(){const auth=this.auth,account=this.account,client=this.client,pinned=this.storage.getItem(PIN),scope=this.scope;this.clear();this.storage.removeItem(PIN);this.storage.setItem(AUTH_REV,crypto.randomUUID());sessionStorage.removeItem(INTENT);sessionStorage.removeItem(AUTO_RECONNECT);this.signal('account');if(pinned)await forget(scope||await rememberScope(client,pinned));if(auth&&account)await auth.logoutRedirect({account,postLogoutRedirectUri:rootURL()})}
+ async load(){const graph=this.graph,epoch=this.epoch,vaultEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch)throw Error('接続が変更されました')};const general=await graph.folder(['general']);const read=await graph.read(general,'data.json',5_000_000);const g=read?validateGeneral(JSON.parse(read.text())):emptyGeneral();guard();this.general=g;this.refs.general=read?.item||null;this.parents.general=general;this.ready=true;const index=await this.inspectVault();guard();if(this.vaultExists&&this.scope&&vaultEpoch===this.vaultEpoch&&!this.storage.getItem(lockMarker(this.scope))){const vEpoch=this.vaultEpoch;try{const saved=await remembered(this.scope);guard();if(saved&&vEpoch===this.vaultEpoch&&!this.storage.getItem(lockMarker(this.scope)))await this.unlock(null,false,saved,index)}catch{/* A remembered key never initializes or overwrites a vault. */}}}
+ async inspectVault(){const graph=this.graph,epoch=this.epoch;const parent=await graph.folder(['vault']);const read=await graph.read(parent,'index.enc',8_000_000);if(epoch!==this.epoch)throw Error('接続が変更されました');if(read)envelope(read.text(),'index');this.parents.vault=parent;this.vaultExists=!!read;return read}
+ async unlock(pass,keep=false,saved=null,discovered=undefined){const epoch=this.epoch,vEpoch=++this.vaultEpoch,scope=this.scope,event=this.storage.getItem(EVENT);const guard=()=>{if(epoch!==this.epoch||vEpoch!==this.vaultEpoch||this.storage.getItem(EVENT)!==event||saved&&this.storage.getItem(lockMarker(scope)))throw Error('保管庫がロックされました')};const read=discovered===undefined?await this.inspectVault():discovered;guard();const salt=read?envelope(read.text(),'index').salt:freshSalt();if(saved&&(!read||saved.salt!==salt))throw Error('保管庫が変更されています');const key=saved?.key||await derive(pass,salt);guard();const value=read?validateVault(await openJSON(read.text(),key,salt)):emptyVault();guard();if(!read){if(saved)throw Error('保管庫がありません');await this.writeIndex('vault',value,null,key,salt);guard();this.vaultExists=true}else this.refs.vault=read.item;if(keep){await remember(scope,key,salt);try{guard();this.storage.removeItem(lockMarker(scope))}catch(e){await forget(scope);throw e}}else if(!saved&&scope){this.storage.setItem(lockMarker(scope),'1');await forget(scope)}guard();this.key=key;this.salt=salt;this.vault=value;return true}
+ lock({notify=true,forgetKey=true}={}){this.vaultEpoch++;this.vault=null;this.key=null;this.salt=null;this.refs.vault=null;const scope=this.scope;if(forgetKey&&scope){try{this.storage.setItem(lockMarker(scope),'1')}catch{}}if(notify)this.signal('lock');return forgetKey&&scope?forget(scope):Promise.resolve()}
+ async writeIndex(region,value,expected,key=this.key,salt=this.salt,newFiles=[],removed=[]){this.cleanupWarning=false;const graph=this.graph,epoch=this.epoch;const isVault=region==='vault';const vEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch||isVault&&vEpoch!==this.vaultEpoch)throw Error('接続または保管庫が変更されました')};guard();const parent=await graph.folder([region],true),name=isVault?'index.enc':'data.json';guard();const text=isVault?await sealJSON(validateVault(value),key,salt):json(validateGeneral(value));guard();const bytes=enc.encode(text);if(bytes.length>(isVault?8_000_000:5_000_000))throw Error('管理情報の容量上限を超えています');const receipt=await graph.locked(parent,async mutate=>{guard();const current=await graph.meta(parent,name);if((current?.id||null)!==(expected?.id||null)||(current?.eTag||null)!==(expected?.eTag||null))throw new Error('他の端末で更新されています。読み直してください');if(newFiles.length){const originals=await graph.folder([region,isVault?'files':'manuals'],true);for(const f of newFiles){guard();const raw=new Uint8Array(await f.blob.arrayBuffer());const body=isVault?enc.encode(await seal(raw,key,salt,'original',f.id)):raw;guard();const filename=f.id+(isVault?'.enc':'.bin');const existing=await graph.read(originals,filename);if(existing){const previous=isVault?await unseal(existing.text(),key,salt,'original',f.id):existing.bytes;if(previous.length!==raw.length||!previous.every((n,i)=>n===raw[i]))throw Error('原本IDが競合しています')}else await mutate(()=>graph.writeVerified(originals,filename,body,null))}}guard();const item=await mutate(()=>graph.writeVerified(parent,name,bytes,expected));if(removed.length){const originals=await graph.folder([region,isVault?'files':'manuals']).catch(()=>{this.cleanupWarning=true;return null});for(const id of removed){try{const file=originals&&await graph.meta(originals,id+(isVault?'.enc':'.bin'));if(file)await mutate(()=>graph.remove(file))}catch{this.cleanupWarning=true;/* The committed index remains valid. */}}}return item});guard();if(graph.lockCleanupWarning)this.cleanupWarning=true;this.refs[region]=receipt;this.parents[region]=parent;if(region!=='vault'||this.key)this[region]=copy(value);return receipt}
+ async save(region,value,files=[],removed=[]){if(!this.ready||region==='vault'&&!this.key)throw Error('保存先が利用できません');return this.writeIndex(region,value,this.refs[region],this.key,this.salt,files,removed)}
+ async original(doc,f){const graph=this.graph,epoch=this.epoch,vEpoch=this.vaultEpoch,isVault=doc.storage==='vault',key=this.key,salt=this.salt;const guard=()=>{if(epoch!==this.epoch||isVault&&(vEpoch!==this.vaultEpoch||!key))throw Error('接続または保管庫が変更されました')};guard();const parent=await graph.folder([isVault?'vault':'general',isVault?'files':'manuals']);const file=await graph.read(parent,f.id+(isVault?'.enc':'.bin'));guard();if(!file)throw Error('原本が見つかりません');const bytes=isVault?await unseal(file.text(),key,salt,'original',f.id):file.bytes;guard();if(bytes.length!==f.size)throw Error('原本のサイズが一致しません');return new Blob([bytes])}
+}
