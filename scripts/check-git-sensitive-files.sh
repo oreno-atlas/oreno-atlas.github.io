@@ -14,6 +14,7 @@ git ls-files -z | while IFS= read -r -d '' FILE; do
 
   case "$FILE" in
     .gitignore|.githooks/*|scripts/e2e-atlas.py|\
+    atlas-icon-192.png|atlas-icon-512.png|atlas-icon-maskable-512.png|\
     *.js|*.mjs|*.cjs|*.ts|*.tsx|*.jsx|\
     *.html|*.css|*.svg|*.ico|\
     *.json|*.md|*.sh|*.yml|*.yaml|*.toml)
