@@ -24,7 +24,7 @@ async function run({connected=false,themeFails=false,fail=false,bridge=false}={}
  assert.throws(()=>vm.runInContext('function top(){}',ctx),/already been declared/);
  vm.runInContext(source,ctx);await new Promise(r=>setImmediate(r));assert.equal(ctx.close,nativeClose);assert.equal(ctx.confirm,nativeConfirm);
  if(bridge){assert.equal(initCalls,0);return}
- assert.match(get('#main').innerHTML,connected?/期限・メンテナンス/:/OneDriveに接続/);assert.match(get('#nav').innerHTML,/data-k="assets"/);assert.doesNotMatch(get('#nav').innerHTML,/#assets/);assert.equal(initCalls,1);
+ assert.match(get('#main').innerHTML,connected?/期限・メンテナンス/:/OneDriveに接続/);assert.match(get('#nav').innerHTML,/data-k="assets"/);assert.doesNotMatch(get('#nav').innerHTML,/#assets/);assert.equal(initCalls,1);assert.equal(get('meta[name="theme-color"]').content,themeFails?'#355d55':'#000000');assert.equal(ctx.document.documentElement.dataset.theme,themeFails?'light':'dark');
  assert.doesNotMatch(get('#main').innerHTML,/id="connection-status"/);assert.equal(get('#main').dataset.connection,fail?'再接続が必要':connected?'接続済み':'未接続');assert.match(get('#nav').innerHTML,/data-k="instructions"/);assert.doesNotMatch(html,/id="version-button"/);assert.doesNotMatch(get('#main').innerHTML,/release-history/);
 }
 for(const [name,opts] of [['disconnected',{}],['connected empty store',{connected:true}],['theme unavailable',{themeFails:true}],['connection failure',{fail:true}],['OAuth bridge does not initialize app',{bridge:true}]]){await run(opts);console.log('PASS startup '+name)}
