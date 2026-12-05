@@ -19,7 +19,7 @@ const cases=[
  ['docs render',`section('docs').includes('版・改訂履歴')`],
  ['history render',`section('history').includes('関連文書')`],
  ['assets render',`section('assets').includes('メンテナンス')`],
- ['settings render',`settings().includes('Microsoftアカウント')&&settings().includes('settings-grid')&&settings().includes('暗号化保管庫')&&!settings().includes('表示テーマ')&&!settings().includes('試作版のブラウザ')`],
+ ['settings render',`settings().includes('Microsoftアカウント')&&settings().includes('settings-grid')&&settings().includes('暗号化保管庫')&&settings().includes('id="username" name="username" type="text"')&&settings().includes('autocomplete="username"')&&!settings().includes('autocomplete="off"')&&!settings().includes('表示テーマ')&&!settings().includes('試作版のブラウザ')`],
  ['version history',`docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年4月版')&&docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年10月版')`],
  ['cross links',`docDetail(S.docs[0]).includes('冷蔵庫')&&assetDetail(S.assets[0]).includes('冷蔵庫の取扱説明書')`],
  ['filter search',`F.assets.q='DEMO-P300'; filtered('assets').length===1&&filtered('assets')[0].model==='DEMO-P300'`],
