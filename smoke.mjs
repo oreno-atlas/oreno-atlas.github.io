@@ -27,11 +27,11 @@ const cases=[
  ['Gregorian display and sort controls',`month('2019-04')==='2019年4月'&&!toolbar('history').includes('era-filter')&&!toolbar('history').includes('copy-history')&&kinds.every(k=>!toolbar(k).includes('sort-filter'))&&filtered('history')[0].title==='参画'&&!toolbar('docs').includes('お気に入り')`],
  ['automatic names use a single date prefix and preserve manual suffix',`automaticName('report.pdf',false,'','2026-12-03')==='20261203_report'&&automaticName('20250102_report.pdf',false,'','2026-12-03')==='20250102_report'&&automaticName('20250102_report.pdf',true,'  MODEL-X  ','2026-12-03')==='20250102_MODEL-X_'&&automaticName('report.pdf',true,'','2026-12-03')==='20261203__'&&automaticName('',false,'','2026-12-03')===''`],
  ['calendar day rollover',`plus('2026-12-02',30)==='2027-01-01'&&plus('2028-02-28',1)==='2028-02-29'`],
- ['instruction display and removed favorites',`S.instructions=[{id:'test',title:'指令書テスト',body:'<script>example</script>',updatedAt:'2026-12-03T12:00:00Z'}];sel.instructions='test';instructionSection().includes('全文コピー')&&instructionSection().includes('TXT出力')&&instructionSection().includes('&lt;script&gt;')&&!instructionSection().includes('<script>')&&!home().includes('お気に入り')&&!docDetail(S.docs[0]).includes('favorite')&&!list('docs').includes('star')`],
+ ['instruction display and removed favorites',`S.instructions=[{id:'test',title:'指示書テスト',body:'<script>example</script>',updatedAt:'2026-12-03T12:00:00Z'}];sel.instructions='test';instructionSection().includes('全文コピー')&&instructionSection().includes('TXT出力')&&instructionSection().includes('&lt;script&gt;')&&!instructionSection().includes('<script>')&&!home().includes('お気に入り')&&!docDetail(S.docs[0]).includes('favorite')&&!list('docs').includes('star')`],
  ['html escaping',`E('<img src=x onerror=1>')==='&lt;img src=x onerror=1&gt;'`],
  ['due sorting',`due().every((d,i,a)=>i===0||a[i-1][0]<=d[0])`],
  ['asset warranty',`S.assets[0].warranty='2027-01-01';due().some(d=>d[4]==='保証期限'&&d[0]==='2027-01-01')`],
- ['connection controls are settings only',`!home().includes('connection-status')&&!section('docs').includes('lock-vault')&&!section('assets').includes('connection-status')&&settings().includes('connection-status')`],
+ ['connection controls are settings only',`!home().includes('connection-status')&&!section('docs').includes('lock-vault')&&!section('assets').includes('connection-status')&&settings().includes('connection-status')&&settings().includes('auto-connection-status')&&settings().includes('remember-status')&&!home().includes('remember-status')&&!section('history').includes('remember-status')&&names.instructions==='指示書'`],
  ['attachment input',`attachmentField().includes('multiple')&&attachmentField().includes('.pdf')&&!attachmentField().includes('required')&&attachmentField(true).includes('required')`],
  ['locked scope',`cloud.vault=null;refresh();S.history.length===0&&S.docs.length===1&&!home().includes('テスト保険契約書')&&section('history').includes('解除')`],
  ['unverified vault is not an uncreated vault',`cloud.vaultExists=null;settings().includes('未確認')&&!settings().includes('未作成')&&!settings().includes('data-action="unlock-vault"')`],
@@ -93,10 +93,10 @@ assert.equal(vm.runInContext(`cloud.general.assets.at(-1).links.length===1&&clou
 console.log('PASS asset and manual are saved together with locked vault; existing attachment target reused');
 vm.runInContext(`editInstruction()`,ctx);
 assert.match(vm.runInContext('fields',ctx),/name="body"/);
-assert.equal(await vm.runInContext(`editor({title:'架空の指令書',body:'\\n行1\\n  行2\\n'})`,ctx),true);
+assert.equal(await vm.runInContext(`editor({title:'架空の指示書',body:'\\n行1\\n  行2\\n'})`,ctx),true);
 assert.equal(vm.runInContext(`write.region==='general'&&cloud.general.instructions.at(-1).body==='\\n行1\\n  行2\\n'`,ctx),true);
 vm.runInContext(`editInstruction(S.instructions.at(-1))`,ctx);
-assert.equal(await vm.runInContext(`editor({title:'改訂した指令書',body:'改訂本文'})`,ctx),true);
+assert.equal(await vm.runInContext(`editor({title:'改訂した指示書',body:'改訂本文'})`,ctx),true);
 assert.equal(vm.runInContext(`cloud.general.instructions.length===1&&cloud.general.instructions[0].body==='改訂本文'`,ctx),true);
 console.log('PASS instruction create/edit callbacks, locked general storage and whitespace');
 console.log(`${cases.length+5} smoke checks passed (not browser E2E)`);

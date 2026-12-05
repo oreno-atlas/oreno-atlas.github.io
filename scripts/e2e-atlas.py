@@ -9,7 +9,7 @@ CLIENT='00000000-0000-4000-8000-000000000001'
 RELEASES=json.loads((ROOT/'release-notes.json').read_text(encoding='utf-8'))
 class GraphModel:
     def __init__(self):
-        self.items={}; self.n=0; self.writes=[]; self.fail=False
+        self.items={}; self.n=0; self.writes=[]; self.reads=[]; self.fail=False
     def add(self,parent,name,body=None):
         self.n+=1; i=f'item{self.n}'; self.items[i]={'id':i,'name':name,'parentReference':{'id':parent},'eTag':f'"tag{self.n}"','body':body}; return i
     def find(self,parent,name):
@@ -28,6 +28,7 @@ class GraphModel:
             else: route.fulfill(status=status,headers=headers,body='')
         def fail(status,code): reply(status,{'error':{'code':code}})
         if method=='OPTIONS': return reply(204)
+        if method=='GET' and url.hostname=='graph.microsoft.com':self.reads.append(path)
         if url.hostname=='atlas-test.1drv.com':
             assert 'authorization' not in hdr
             action,i=path.strip('/').split('/')
@@ -242,6 +243,15 @@ with tempfile.TemporaryDirectory(prefix='atlas-e2e-') as tmp:
             browser=pw.chromium.launch(**({'executable_path':exe} if exe else {}),args=['--disable-dev-shm-usage'])
             errors=[];production=browser.new_context();production.route('**/*',lambda route:route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
             page=production.new_page();page.on('pageerror',lambda err:errors.append(str(err)));page.goto(origin+'/');expect(page.locator('main')).to_contain_text('OneDriveに接続');connection_state(page,'未接続')
+            # Verify the real served manifest and image decoding under the production CSP.
+            manifest_link=page.locator('link[rel=manifest]');expect(manifest_link).to_have_count(1)
+            manifest_url=manifest_link.evaluate('el=>el.href');assert manifest_url==origin+'/manifest.json'
+            response=page.request.get(manifest_url);assert response.ok and response.headers['content-type'].startswith('application/manifest+json')
+            manifest=response.json();assert (manifest['id'],manifest['start_url'],manifest['scope'],manifest['display'])==('/','/','/','standalone')
+            decoded=page.evaluate("""async icons=>Promise.all(icons.map(async icon=>{const img=new Image();img.src=icon.src;await img.decode();return `${img.naturalWidth}x${img.naturalHeight}`}))""",manifest['icons'])
+            assert decoded==[i['sizes'] for i in manifest['icons']]
+            assert all(page.request.get(origin+i['src']).headers['content-type']=='image/png' for i in manifest['icons'])
+            print('PASS PWA manifest and launcher icons',flush=True)
             for k in ['assets','docs','history','instructions','home']:nav(page,k);assert page.url==origin+'/';check_nav_style(page)
             settings(page);expect(page.locator('#client-form')).to_be_visible();expect(page.locator('#connection-status')).to_have_text('未接続');expect(page.locator('main')).not_to_contain_text('表示テーマ');expect(page.locator('main')).not_to_contain_text('試作版のブラウザ')
             assert len(page.locator('.settings-grid').evaluate('el=>getComputedStyle(el).gridTemplateColumns.split(" ")'))==2
@@ -256,20 +266,21 @@ with tempfile.TemporaryDirectory(prefix='atlas-e2e-') as tmp:
                 if url.startswith('https://graph.microsoft.com/') or url.startswith('https://atlas-test.1drv.com/'):return graph.route(route)
                 return route.abort()
             ctx.route('**/*',intercept);page=ctx.new_page();page.on('pageerror',lambda err:errors.append(str(err)));page.goto(origin+'/');connected(page)
+            root=graph.find('root','mock-account-a');assert graph.reads==['/v1.0/me/drive/special/approot',f'/v1.0/me/drive/items/{root}/children'],graph.reads
             check_mobile_ui(page);settings(page);expect(page.locator('main')).to_contain_text('未作成');expect(page.locator('#connection-status')).to_have_text('接続済み');assert len(graph.items)==1 and not graph.writes, 'initial read must not create vault or general data'
             # Text-only instructions work without a vault and preserve the exact body on copy/export.
             ctx.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
-            nav(page,'instructions');action(page,'new');page.locator('#editor [name=title]').fill('架空の指令書');body='\n指令書本文\n  <tag> 行末  \n';page.locator('#editor [name=body]').fill(body);submit(page);saved(page)
+            nav(page,'instructions');expect(page.locator('main h1')).to_have_text('指示書');action(page,'new');page.locator('#editor [name=title]').fill('架空の指示書');body='\n指示書本文\n  <tag> 行末  \n';page.locator('#editor [name=body]').fill(body);submit(page);saved(page)
             assert page.locator('.instruction-text').text_content()==body
             assert json.loads(graph.file('general','data.json'))['instructions'][0]['body']==body
             assert graph.find(graph.find('root','mock-account-a'),'vault') is None
             action(page,'copy-instruction');assert page.evaluate('navigator.clipboard.readText()')==body
             with page.expect_download() as downloaded:action(page,'download-instruction')
-            assert downloaded.value.suggested_filename=='架空の指令書.txt' and downloaded.value.path().read_bytes()==body.encode()
+            assert downloaded.value.suggested_filename=='架空の指示書.txt' and downloaded.value.path().read_bytes()==body.encode()
             action(page,'edit');expect(page.locator('#editor [name=body]')).to_have_value(body);body+='改訂';page.locator('#editor [name=body]').fill(body);submit(page);saved(page)
             page.reload();connected(page);nav(page,'instructions');assert page.locator('.instruction-text').text_content()==body
-            page.locator('#instruction-search').fill('改訂');expect(page.locator('#instruction-results')).to_contain_text('架空の指令書');page.locator('#instruction-search').fill('存在しない');expect(page.locator('#instruction-results')).to_contain_text('指令書はありません');page.locator('#instruction-search').fill('')
-            action(page,'new');page.locator('#editor [name=title]').fill('削除用指令書');page.locator('#editor [name=body]').fill('架空');submit(page);saved(page);action(page,'delete');page.locator('#confirm-yes').click();expect(page.locator('#toast')).to_contain_text('削除しました',timeout=15000);expect(page.locator('#modal')).not_to_be_visible();assert len(json.loads(graph.file('general','data.json'))['instructions'])==1
+            page.locator('#instruction-search').fill('改訂');expect(page.locator('#instruction-results')).to_contain_text('架空の指示書');page.locator('#instruction-search').fill('存在しない');expect(page.locator('#instruction-results')).to_contain_text('指示書はありません');page.locator('#instruction-search').fill('')
+            action(page,'new');page.locator('#editor [name=title]').fill('削除用指示書');page.locator('#editor [name=body]').fill('架空');submit(page);saved(page);action(page,'delete');page.locator('#confirm-yes').click();expect(page.locator('#toast')).to_contain_text('削除しました',timeout=15000);expect(page.locator('#modal')).not_to_be_visible();assert len(json.loads(graph.file('general','data.json'))['instructions'])==1
             nav(page,'assets');expect(page.locator('#connection-status')).to_have_count(0);expect(page.locator('[data-action=lock-vault]')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);assert page.locator('.toolbar .search-field').evaluate('el=>Math.abs(el.getBoundingClientRect().width-el.parentElement.getBoundingClientRect().width)<1');assert page.locator('#status-filter').evaluate('el=>parseFloat(getComputedStyle(el).paddingRight)>=30');action(page,'new');form=page.locator('#editor');form.locator('[name=title]').fill('テスト家電');expect(form.locator('[name=purchase]')).to_have_value(page.evaluate("new Date().toLocaleDateString('sv-SE')"));form.locator('[name=purchase]').fill('2024-02-01');form.locator('#attach-input').set_input_files({'name':'asset-manual.pdf','mimeType':'application/pdf','buffer':synthetic_pdf()});expect(form.locator('.attachment-list')).to_contain_text('asset-manual.pdf');form.locator('[name=model]').fill('TEST-001');form.locator('[data-auto-name=manualTitle]').click();expect(form.locator('[name=manualTitle]')).to_have_value(page.evaluate("new Date().toLocaleDateString('sv-SE').replaceAll('-','')")+'_TEST-001_');form.locator('[name=manualTitle]').fill('テスト家電の取扱説明書');assert form.locator('button[type=submit] .ico').count()==0;assert page.locator('.modal-head').evaluate("el=>getComputedStyle(el).borderBottomWidth==='0px'");assert form.locator('.drop-zone').evaluate("el=>getComputedStyle(el).backgroundColor===getComputedStyle(el.querySelector('input')).backgroundColor");form.locator('[name=price]').fill('1200');assert form.locator('[name=start], [name=owner], [name=place], [name=review]').count()==0;expect(form.locator('[name=end]')).not_to_be_visible();submit(page);saved(page);expect(page.locator('#detail')).to_contain_text('テスト家電の取扱説明書');assert page.url==origin+'/'
             add_doc(page,'new-manual','テスト説明書','manual.pdf');expect(page.locator('[data-action=favorites], [data-action=favorite]')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);dismiss_toast(page);attach(page,b'manual sample','manual.txt');preview_file(page,'manual.txt');expect(page.locator('#modal')).to_contain_text('manual sample');action(page,'close')
             nav(page,'history');unlock(page,create=True,remember=True);add_doc(page,'new-vault','機密テスト文書','secret.pdf');attach(page,b'private sample','secret.txt');preview_file(page,'secret.txt');expect(page.locator('#modal')).to_contain_text('private sample');action(page,'close');add_version(page,'改訂版','revision.pdf')
@@ -277,18 +288,21 @@ with tempfile.TemporaryDirectory(prefix='atlas-e2e-') as tmp:
             nav(page,'assets');action(page,'links');action(page,'link-vault');page.locator('#link-form input[type=checkbox]').first.check();submit(page,'#link-form');saved(page);expect(page.locator('#detail')).to_contain_text('機密テスト文書')
             plain=graph.file('general','data.json');cipher=graph.file('vault','index.enc');assert '機密テスト'.encode() not in plain and '機密テスト'.encode() not in cipher;assert b'secret.txt' not in plain and b'secret.txt' not in cipher;assert b'secret.pdf' not in plain and b'secret.pdf' not in cipher;assert b'revision.pdf' not in plain and b'revision.pdf' not in cipher
             root=graph.find('root','mock-account-a');general_files=graph.find(graph.find(root,'general'),'manuals');vault_files=graph.find(graph.find(root,'vault'),'files');assert any(x['body']==synthetic_pdf() for x in graph.items.values() if x['parentReference']['id']==general_files);private_files=[x['body'] for x in graph.items.values() if x['parentReference']['id']==vault_files];assert len(private_files)==3 and all(b'%PDF-' not in b and b'private sample' not in b for b in private_files)
-            # Reopening a remembered browser must silently restore both authentication and the vault.
-            page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show')
+            # A fresh tab has no sessionStorage. Simulate loss of the SDK cache after closing the previous tab.
+            settings(page);expect(page.locator('#auto-connection-status')).to_have_text('次回起動時に自動接続');expect(page.locator('#remember-status')).to_contain_text('記憶済み');page.close();page=ctx.new_page();page.on('pageerror',lambda err:errors.append(str(err)));page.goto(origin+'/');connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show')
             assert page.evaluate("sessionStorage.getItem('atlas-e2e-login-count')") is None
             page.evaluate("localStorage.setItem('atlas-e2e-auth-mode','cache-missing')");page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show')
             assert page.evaluate("Number(sessionStorage.getItem('atlas-e2e-sso-count'))")>=1 and page.evaluate("sessionStorage.getItem('atlas-e2e-login-count')") is None
-            page.evaluate("localStorage.setItem('atlas-e2e-auth-mode','recover')");page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show')
+            assert page.evaluate("sessionStorage.getItem('atlas-e2e-sso-hint')")=='mock-account-a'
+            page.evaluate("localStorage.setItem('atlas-e2e-auth-mode','silent-recover')");page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show');assert page.evaluate("sessionStorage.getItem('atlas-e2e-login-count')") is None
+            # Model a Microsoft session that needs consent: prompt=none fails, normal redirect succeeds.
+            page.evaluate("localStorage.setItem('atlas-e2e-auth-mode','recover');sessionStorage.setItem('atlas-startup-reconnect',localStorage.getItem('atlas-client-id')+':'+localStorage.getItem('atlas-account'))");page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#toast')).not_to_have_class('show')
             assert page.evaluate("Number(sessionStorage.getItem('atlas-e2e-login-count'))")==1
             assert page.evaluate("JSON.parse(sessionStorage.getItem('atlas-e2e-login-request'))")=={'loginHint':'mock-account-a'}
             other=ctx.new_page();other.on('pageerror',lambda err:errors.append(str(err)));other.goto(origin+'/');connected(other);nav(other,'history');expect(other.locator('main')).to_contain_text('機密テスト経歴')
             settings(page);action(page,'lock-vault');expect(other.locator('main')).not_to_contain_text('機密テスト経歴');expect(other.locator('main')).to_contain_text('解除');nav(page,'assets');expect(page.locator('main')).not_to_contain_text('機密テスト文書');action(page,'edit');page.locator('#editor [name=title]').fill('更新テスト家電');submit(page);saved(page);assert graph.file('vault','index.enc')==cipher
             nav(other,'assets');action(other,'edit');other.locator('#editor [name=title]').fill('古い更新');submit(other);failed_save(other);assert '更新テスト家電'.encode() in graph.file('general','data.json');action(other,'discard-save');other.locator('#confirm-yes').click();connected(other);expect(other.locator('main')).to_contain_text('更新テスト家電')
-            nav(page,'history');unlock(page,wrong=True);unlock(page);expect(page.locator('main')).to_contain_text('機密テスト経歴');nav(page,'assets');before=graph.file('general','data.json');graph.fail=True;action(page,'edit');page.locator('#editor [name=title]').fill('再試行テスト');submit(page);failed_save(page)
+            nav(page,'history');unlock(page,wrong=True);unlock(page);expect(page.locator('main')).to_contain_text('機密テスト経歴');settings(page);expect(page.locator('#remember-status')).to_contain_text('記憶していません');action(page,'remember-browser');expect(page.locator('#remember-status')).to_contain_text('記憶済み');page.reload();connected(page);nav(page,'history');expect(page.locator('main')).to_contain_text('機密テスト経歴');expect(page.locator('#remember-status')).to_have_count(0);nav(page,'assets');before=graph.file('general','data.json');graph.fail=True;action(page,'edit');page.locator('#editor [name=title]').fill('再試行テスト');submit(page);failed_save(page)
             assert graph.file('general','data.json')==before, 'failed save changed the committed data'
             expect(page.locator('#detail')).to_contain_text('更新テスト家電');graph.fail=False;action(page,'retry-save');saved(page)
             expect(page.locator('#pending-status')).not_to_be_visible();expect(page.locator('main')).to_contain_text('再試行テスト');assert '再試行テスト'.encode() in graph.file('general','data.json')

@@ -12,15 +12,19 @@ export class Graph{
  path(parent,name){return `/me/drive/items/${q(parent)}:/${q(name)}`}
  // OneDrive Personal can reject named-path reads of missing children (including
  // unreadable error bodies). Only a successful parent listing establishes absence.
- async meta(parent,name){
+ async findChildren(parent,names){
+  const found=new Map();
   const base=`/me/drive/items/${q(parent)}/children`,target=new URL(BASE+base);let path=`${base}?$select=${fields}&$top=200`;const seen=new Set();
   while(path){if(seen.has(path))throw Error('OneDriveの一覧取得が循環しています');seen.add(path);const page=await this.json(path);
    if(!Array.isArray(page?.value)||page.value.some(x=>typeof x?.id!=='string'||!x.id||typeof x.name!=='string'))throw Error('OneDriveのフォルダー一覧の形式が不正です');
-   const matches=page.value.filter(x=>x.name.toLowerCase()===name.toLowerCase());if(matches.length>1||matches.length===1&&matches[0].name!==name)throw Error('OneDriveの保存名が一致しません');if(matches.length===1)return matches[0];
-   const next=page['@odata.nextLink'];if(next===undefined)return null;if(typeof next!=='string'||!next)throw Error('OneDriveの一覧継続情報が不正です');
+   for(const name of names){const matches=page.value.filter(x=>x.name.toLowerCase()===name.toLowerCase());if(matches.length>1||matches.length===1&&(matches[0].name!==name||found.has(name)))throw Error('OneDriveの保存名が一致しません');if(matches.length===1)found.set(name,matches[0])}if(found.size===names.length)return found;
+   const next=page['@odata.nextLink'];if(next===undefined)return found;if(typeof next!=='string'||!next)throw Error('OneDriveの一覧継続情報が不正です');
    const u=new URL(next);if(u.origin!==target.origin||u.username||u.password||u.hash||decodeURIComponent(u.pathname)!==decodeURIComponent(target.pathname))throw Error('OneDriveの一覧継続先が不正です');path=u.pathname.slice(new URL(BASE).pathname.length)+u.search;
   }
  }
+ async meta(parent,name){return (await this.findChildren(parent,[name])).get(name)||null}
+ // One root listing establishes both regions; missing folders are never cached.
+ async regions(){const root=await this.root(),names=['general','vault'],found=await this.findChildren(root,names);return Object.fromEntries(names.map(name=>{const item=found.get(name);if(item&&(!item.folder||!item.id))throw Error('保存先の形式が不正です');if(item)this.folders.set('/'+name,item.id);else this.folders.delete('/'+name);return [name,item?.id||null]}))}
  async item(id){return this.json(`/me/drive/items/${q(id)}`)}
  async createFolder(parent,name){const r=await this.request(`/me/drive/items/${q(parent)}/children`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,folder:{},'@microsoft.graph.conflictBehavior':'fail'})});const item=await r.json();this.guard();if(r.status!==201||!item.id||item.name!==name||!item.folder)throw Error('フォルダーの作成を確認できません');return item}
  async folder(parts,create=false){let parent=await this.root(),key='';for(const name of parts){key+='/'+name;if(this.folders.has(key)){parent=this.folders.get(key);continue}let item=await this.meta(parent,name);if(!item&&create){try{item=await this.createFolder(parent,name)}catch(e){if(e.status!==409&&e.status!==412)throw e;item=await this.meta(parent,name)}}if(!item)return null;if(!item.folder||!item.id)throw Error('保存先の形式が不正です');parent=item.id;this.folders.set(key,parent)}return parent}

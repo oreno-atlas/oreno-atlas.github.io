@@ -10,4 +10,4 @@ id = "generic-api-key"
   condition = "AND"
   paths = ['''^app\.bundle\.js$''']
   regexTarget = "match"
-  regexes = ['''^I\.JsonWebTokenTypes,xM=I\.OIDC_DEFAULT_SCOPES;?$''']
+  regexes = ['''^I\.JsonWebTokenTypes,xM=I\.OIDC_DEFAULT_SCOPES;?$''', '''^I\.JsonWebTokenTypes,HM=I\.OIDC_DEFAULT_SCOPES;?$''']
