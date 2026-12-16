@@ -1,7 +1,7 @@
 import {PublicClientApplication} from '@azure/msal-browser';
 import {broadcastResponseToMainFrame} from '@azure/msal-browser/redirect-bridge';
 import {Graph,GraphError} from './graph.js';
-import {derive,freshSalt,envelope,sealJSON,openJSON,seal,unseal,rememberScope,remembered,remember,forget} from './vault.js';
+import {derive,freshSalt,envelope,sealJSON,openJSON,seal,unseal,rememberScope,remembered,remember,forget,readDisplay,writeDisplay} from './vault.js';
 export const CLIENT='atlas-client-id',PIN='atlas-account',EVENT='atlas-session-event',AUTH_REV='atlas-auth-revision',INTENT='atlas-redirect-intent',SCOPES=['Files.ReadWrite.AppFolder'];
 const AUTO_RECONNECT='atlas-startup-reconnect';
 // Non-secret account routing metadata only; never store tokens or passphrases.
@@ -45,7 +45,7 @@ export class Cloud{
  get hasAccount(){return !!this.storage.getItem(PIN)}
  hint(client,expected){try{const h=JSON.parse(this.storage.getItem(AUTH_HINT)||'null');return h?.client===client&&h.account===expected&&typeof h.hint==='string'?h.hint:''}catch{return ''}}
  storeHint(client,account){const hint=loginHint(account);if(hint)this.storage.setItem(AUTH_HINT,JSON.stringify({client,account:account.homeAccountId,hint}))}
- async init({startup=false,interactive=false}={}){
+ async init({startup=false,interactive=false,onProgress=()=>{}}={}){
   this.clear();const epoch=this.epoch,client=this.client,pinned=this.storage.getItem(PIN),rev=this.storage.getItem(AUTH_REV);
   const guard=()=>{if(epoch!==this.epoch||client!==this.client||rev!==this.storage.getItem(AUTH_REV))throw Error('接続が変更されました')};
   if(!client)return false;
@@ -91,11 +91,11 @@ export class Cloud{
   // Subsequent operations always go through MSAL; no new persistent token cache.
   this.graph=this.makeGraph(()=>startToken||token(),accountGuard);
   try{
-   try{await this.load()}catch(error){
+   try{await this.load(onProgress)}catch(error){
     // A rejected Graph token during loading is safe to retry once. Never
     // repeat a mutation or an ambiguous write as part of authentication.
     if(!(error instanceof GraphError)||error.status!==401)throw error;
-    startToken=await token(true);accountGuard();await this.load();
+    startToken=await token(true);accountGuard();await this.load(onProgress);
    }
   }catch(error){if(authRecoverable(error))return recover(error);throw error}finally{startToken=null}
   accountGuard();try{sessionStorage.removeItem(AUTO_RECONNECT)}catch{}return true;
@@ -114,7 +114,23 @@ export class Cloud{
  }
  async login(select=false){if(!select)return this.init({interactive:true});if(!this.auth){try{await this.init()}catch(e){if(!this.auth)throw e}}if(!this.auth)throw Error('Client IDを登録してください');await this.redirect(this.auth,this.account,true,null);return 'redirecting'}
  async logout(){const auth=this.auth,account=this.account,client=this.client,pinned=this.storage.getItem(PIN),scope=this.scope;this.clear();this.storage.removeItem(PIN);this.storage.removeItem(AUTH_HINT);this.storage.setItem(AUTH_REV,crypto.randomUUID());sessionStorage.removeItem(INTENT);sessionStorage.removeItem(AUTO_RECONNECT);this.signal('account');if(pinned)await forget(scope||await rememberScope(client,pinned));if(auth&&account)await auth.logoutRedirect({account,postLogoutRedirectUri:rootURL()})}
- async load(){const graph=this.graph,epoch=this.epoch,vaultEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch)throw Error('接続が変更されました')};const {general,vault}=await graph.regions();const [generalResult,vaultResult]=await Promise.allSettled([graph.read(general,'data.json',5_000_000),graph.read(vault,'index.enc',8_000_000)]);guard();if(generalResult.status==='rejected')throw generalResult.reason;const read=generalResult.value,g=read?validateGeneral(JSON.parse(read.text())):emptyGeneral();this.general=g;this.refs.general=read?.item||null;this.parents.general=general;this.ready=true;this.vaultExists=null;if(vaultResult.status==='rejected')throw vaultResult.reason;const index=vaultResult.value;if(index)envelope(index.text(),'index');this.parents.vault=vault;this.vaultExists=!!index;if(!this.vaultExists||!this.scope||vaultEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope))){this.rememberState='not-remembered';return}const vEpoch=this.vaultEpoch;try{const saved=await remembered(this.scope);guard();if(vEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope)))return;this.rememberState=saved?'unavailable':'not-remembered';if(saved)await this.unlock(null,false,saved,index)}catch{if(epoch===this.epoch&&(vEpoch===this.vaultEpoch||vEpoch+1===this.vaultEpoch)&&!this.storage.getItem(lockMarker(this.scope)))this.rememberState='unavailable';/* A remembered key never initializes or overwrites a vault. */}}
+ async load(onProgress=()=>{}){const graph=this.graph,epoch=this.epoch,vaultEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch)throw Error('接続が変更されました')};const rememberedJob=this.scope?remembered(this.scope).catch(()=>undefined):Promise.resolve(undefined);const {general,vault}=await graph.regions();const generalJob=graph.read(general,'data.json',5_000_000);const vaultJob=graph.read(vault,'index.enc',8_000_000).then(value=>({value}),error=>({error,failed:true}));const read=await generalJob;guard();const g=read?validateGeneral(JSON.parse(read.text())):emptyGeneral();this.general=g;this.refs.general=read?.item||null;this.parents.general=general;this.ready=true;this.vaultExists=null;onProgress();const vaultResult=await vaultJob;guard();if(vaultResult.failed)throw vaultResult.error;const index=vaultResult.value;if(index)envelope(index.text(),'index');this.parents.vault=vault;this.vaultExists=!!index;if(!this.vaultExists||!this.scope||vaultEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope))){this.rememberState='not-remembered';return}const vEpoch=this.vaultEpoch;try{const saved=await rememberedJob;guard();if(vEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope)))return;this.rememberState=saved?'unavailable':'not-remembered';if(saved)await this.unlock(null,false,saved,index)}catch{if(epoch===this.epoch&&(vEpoch===this.vaultEpoch||vEpoch+1===this.vaultEpoch)&&!this.storage.getItem(lockMarker(this.scope)))this.rememberState='unavailable';/* A remembered key never initializes or overwrites a vault. */}}
+
+ async displaySnapshot(){
+  const client=this.client,account=this.storage.getItem(PIN),rev=this.storage.getItem(AUTH_REV),event=this.storage.getItem(EVENT);
+  if(!client||!account||sessionStorage.getItem(INTENT))return null;
+  const scope=await rememberScope(client,account),current=()=>client===this.client&&account===this.storage.getItem(PIN)&&rev===this.storage.getItem(AUTH_REV)&&event===this.storage.getItem(EVENT)&&!this.storage.getItem(lockMarker(scope));
+  if(!current())return null;const saved=await remembered(scope);if(!current())return null;
+  const value=await readDisplay(scope,saved);if(!value||!current()||value.format!=='atlas-display-v1'||!Number.isSafeInteger(value.confirmedAt)||value.confirmedAt<0)return null;
+  return {general:validateGeneral(value.general),vault:validateVault(value.vault),confirmedAt:value.confirmedAt};
+ }
+ async publishDisplay(){
+  try{const {scope,key,salt,epoch,vaultEpoch,general,vault}=this,event=this.storage.getItem(EVENT),rev=this.storage.getItem(AUTH_REV),account=this.storage.getItem(PIN),client=this.client;
+  if(!scope||!key||!general||!vault||!this.ready||this.rememberState!=='remembered')return;
+  const current=()=>epoch===this.epoch&&vaultEpoch===this.vaultEpoch&&event===this.storage.getItem(EVENT)&&rev===this.storage.getItem(AUTH_REV)&&account===this.storage.getItem(PIN)&&client===this.client&&!this.storage.getItem(lockMarker(scope));
+  const at=Date.now(),value={format:'atlas-display-v1',confirmedAt:at,general:copy(general),vault:copy(vault)};
+  const saved=await remembered(scope);if(saved?.salt===salt&&current())await writeDisplay(scope,saved,value,at,current)}catch{/* Optional cache must never break a confirmed operation. */}
+ }
  async inspectVault(){const graph=this.graph,epoch=this.epoch;const parent=await graph.folder(['vault']);const read=await graph.read(parent,'index.enc',8_000_000);if(epoch!==this.epoch)throw Error('接続が変更されました');if(read)envelope(read.text(),'index');this.parents.vault=parent;this.vaultExists=!!read;return read}
  async unlock(pass,keep=false,saved=null,discovered=undefined){const epoch=this.epoch,vEpoch=++this.vaultEpoch,scope=this.scope,event=this.storage.getItem(EVENT);const guard=()=>{if(epoch!==this.epoch||vEpoch!==this.vaultEpoch||this.storage.getItem(EVENT)!==event||saved&&this.storage.getItem(lockMarker(scope)))throw Error('保管庫がロックされました')};const read=discovered===undefined?await this.inspectVault():discovered;guard();const salt=read?envelope(read.text(),'index').salt:freshSalt();if(saved&&(!read||saved.salt!==salt))throw Error('保管庫が変更されています');const key=saved?.key||await derive(pass,salt);guard();const value=read?validateVault(await openJSON(read.text(),key,salt)):emptyVault();guard();if(!read){if(saved)throw Error('保管庫がありません');await this.writeIndex('vault',value,null,key,salt);guard();this.vaultExists=true}else this.refs.vault=read.item;if(keep){await remember(scope,key,salt);try{guard();this.storage.removeItem(lockMarker(scope))}catch(e){await forget(scope);throw e}}guard();this.key=key;this.salt=salt;this.vault=value;if(keep||saved)this.rememberState='remembered';else if(this.rememberState==='unknown')this.rememberState='not-remembered';return true}
  async rememberBrowser(){const {scope,key,salt,epoch,vaultEpoch}=this,event=this.storage.getItem(EVENT);if(!scope||!key||!this.vault)throw Error('保管庫を解除してください');await remember(scope,key,salt);if(epoch!==this.epoch||vaultEpoch!==this.vaultEpoch||event!==this.storage.getItem(EVENT)){await forget(scope);throw Error('保管庫がロックされました')}this.storage.removeItem(lockMarker(scope));this.rememberState='remembered'}
