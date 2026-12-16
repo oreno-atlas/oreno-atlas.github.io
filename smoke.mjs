@@ -8,7 +8,7 @@ const releases=JSON.parse(readFileSync(new URL('./release-notes.json',import.met
 // Test pure display/data functions without browser or storage. This is not E2E.
 const source=readFileSync(new URL('./app.js',import.meta.url),'utf8');
 const dummy={addEventListener(){},innerHTML:'',dataset:{}};
-class MockCloud{constructor(){this.general=general;this.vault=vault;this.ready=true}}
+class MockCloud{async publishDisplay(){}constructor(){this.general=general;this.vault=vault;this.ready=true}}
 const ctx=vm.createContext({crypto:{randomUUID:()=>globalThis.crypto.randomUUID()},Cloud:MockCloud,view,split,changedRegions,fixture,releases,location:{origin:'https://atlas.test'},EVENT:'test-event',console,Intl,Date,Math,Number,String,Array,Object,structuredClone,document:{querySelector(){return dummy},addEventListener(){},documentElement:{dataset:{theme:'light'}}},window:{addEventListener(){}}});
 const start=source.lastIndexOf('void startup();');assert(start>0);
 vm.runInContext(source.slice(source.indexOf('(()=>{')+6,start)+`\nrefresh();`,ctx);
