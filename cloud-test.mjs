@@ -67,4 +67,46 @@ test('remembered key survives same-account redirect and silently decrypts only i
  const keys=new Map();globalThis.indexedDB={open(){const request={};queueMicrotask(()=>{request.result={close(){},transaction(){let pending=0;const tx={objectStore(){const run=(action,k,value)=>{const r={};pending++;queueMicrotask(()=>{if(action==='put')keys.set(k,value);else if(action==='delete')keys.delete(k);else r.result=keys.get(k);r.onsuccess?.();if(--pending===0)tx.oncomplete()});return r};return {get:k=>run('get',k),put:(v,k)=>run('put',k,v),delete:k=>run('delete',k)}}};return tx}};request.onsuccess()});return request}};
  try{const h=authHarness();assert.equal(await h.cloud.init({startup:true}),true);const scope=await rememberScope(id(1),h.a.homeAccountId);await h.cloud.unlock('synthetic passphrase');assert.equal(h.cloud.rememberState,'not-remembered');assert.equal(await remembered(scope),undefined);await h.cloud.rememberBrowser();assert.equal(h.cloud.rememberState,'remembered');const v=structuredClone(h.cloud.vault);v.history=copy(vault.history);await h.cloud.save('vault',v);const writes=h.graph.writes.length;await h.cloud.publishDisplay();const saved=await remembered(scope);assert(saved&&!saved.key.extractable);assert.equal(typeof saved.display,'string');assert.equal(envelope(saved.display,'display').format,'atlas-display-v1');const preview=await h.cloud.displaySnapshot();assert.deepEqual(preview.vault,v);assert.deepEqual(preview.general,h.cloud.general);h.state.cached=false;assert.equal(await h.cloud.init({startup:true}),true);assert.equal(h.cloud.rememberState,'remembered');assert.deepEqual(h.cloud.vault,v);assert(h.calls.some(([k,r])=>k==='sso'&&r.loginHint===h.a.username));await h.cloud.unlock('synthetic passphrase',false);assert.equal((await remembered(scope)).key,saved.key);h.state.mode='interaction';assert.equal(await h.cloud.init({startup:true}),'redirecting');assert.equal((await remembered(scope)).key,saved.key);h.state.mode='ok';h.state.redirect={account:h.a};assert.equal(await h.cloud.init({startup:true}),true);assert.deepEqual(h.cloud.vault,v);assert.equal(h.cloud.rememberState,'remembered');assert.equal(h.graph.writes.length,writes);await h.cloud.lock();assert.equal(h.cloud.rememberState,'not-remembered');assert.equal(await remembered(scope),undefined);assert.equal(await h.cloud.displaySnapshot(),null);assert.equal(await h.cloud.init({startup:true}),true);assert.equal(h.cloud.vault,null);assert.equal(h.graph.writes.length,writes);await h.cloud.unlock('synthetic passphrase',true);await h.cloud.logout();assert.equal(h.storage.getItem(AUTH_HINT),null);assert.equal(await remembered(scope),undefined);assert.equal(await h.cloud.init({startup:true}),false)}finally{delete globalThis.indexedDB}
 });
+function lockHarness(){
+ const g=new Graph(async()=>'',()=>{},()=>{throw Error('unexpected network')});
+ const lock={id:'own',name:'atlas-write-lock',folder:{childCount:0},eTag:'old'};
+ g.createFolder=async()=>lock;
+ g.meta=async()=>({...lock,eTag:'fresh'});
+ return g;
+}
+test('two saves, no redundant lock reads',async()=>{
+ const g=lockHarness();let deletes=0,reads=0;
+ g.meta=async()=>{reads++};g.remove=async()=>{deletes++};
+ for(let i=0;i<2;i++)await g.locked('general',async()=>{});
+ assert.equal(deletes,2);assert.equal(reads,0);
+});
+test('lost DELETE response after success does not warn or repeat data write',async()=>{
+ const g=lockHarness();let writes=0;
+ g.remove=async()=>{throw Error('offline')};g.meta=async()=>null;
+ await g.locked('vault',m=>m(async()=>writes++));
+ assert.equal(writes,1);assert.equal(g.lockCleanupWarning,false);
+});
+test('stale lock tag uses fresh conditional delete only for own empty folder',async()=>{
+ for(const [id,childCount,count] of [['own',0,2],['other',0,1],['own',1,1]]){
+  const g=lockHarness(),tags=[];
+  g.meta=async()=>({id,folder:{childCount},eTag:'fresh'});
+  g.remove=async item=>{tags.push(item.eTag);if(tags.length===1)throw new GraphError(412)};
+  await g.locked('general',async()=>{});
+  assert.deepEqual(tags,['old','fresh'].slice(0,count));assert.equal(g.lockCleanupWarning,!!childCount);
+ }
+});
+test('uncertain write never leaves a cleanup receipt',async()=>{
+ const g=lockHarness();let deletes=0;g.remove=async()=>deletes++;
+ await assert.rejects(g.locked('vault',m=>m(async()=>{throw Error('timeout')})));
+ assert.equal(deletes,0);assert(!g.completed('vault'));
+});
+test('reload recovers completed cleanup before acquiring next lock',async()=>{
+ const store=new Map();globalThis.sessionStorage={setItem:(k,v)=>store.set(k,v),getItem:k=>store.get(k),removeItem:k=>store.delete(k)};
+ try{
+  const g=lockHarness();g.remove=async()=>{throw Error('offline')};
+  await g.locked('vault',async()=>{});assert(g.lockCleanupWarning);
+  const next=lockHarness(),tags=[];next.remove=async i=>tags.push(i.eTag);
+  await next.locked('vault',async()=>{});assert.deepEqual(tags,['fresh','old']);assert.equal(store.size,0);
+ }finally{delete globalThis.sessionStorage}
+});
 for(const [name,fn] of cases){await fn();console.log('PASS',name)}console.log(`${cases.length} cloud checks passed`);
