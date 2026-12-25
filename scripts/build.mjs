@@ -8,4 +8,4 @@ if(!Array.isArray(notes)||!notes.length||notes[0].version!==pkg.version||new Set
 const html=await readFile('index.html','utf8');
 const generated=html.replace(/app\.bundle\.js\?v=[0-9.]+/,'app.bundle.js?v='+pkg.version).replace(/href="style\.css(?:\?v=[0-9.]+)?"/,'href="style.css?v='+pkg.version+'"');
 if(generated!==html)await writeFile('index.html',generated);
-await build({entryPoints:['app.js'],outfile:'app.bundle.js',bundle:true,format:'iife',platform:'browser',target:'es2022',minify:true,legalComments:'inline'});
+await build({entryPoints:['app.js'],outfile:'app.bundle.js',bundle:true,format:'iife',platform:'browser',target:'es2022',minifyWhitespace:true,minifySyntax:true,minifyIdentifiers:false,legalComments:'inline'});
