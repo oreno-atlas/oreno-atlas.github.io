@@ -16,11 +16,11 @@ const cases=[
  ['fixture count',`S.docs.length===4&&S.history.length===4&&S.assets.length===4`],
  ['page headings and quick actions',`!home().includes('<div class="page-head"><div>')&&!home().includes('desktop-quick')&&home().includes('id="quick-toggle"')&&home().includes('aria-expanded="false"')&&navKinds.every(k=>quickRegistration().includes('data-k="'+k+'"'))&&!section('docs').includes('quick-toggle')&&!settings().includes('quick-toggle')&&settings().includes('release-history')`],
  ['home renders',`home().includes('期限・メンテナンス')&&home().includes('定期印刷')`],
- ['docs render',`section('docs').includes('版・改訂履歴')`],
+ ['docs render',`section('docs').includes('document-info')`],
  ['history render',`section('history').includes('関連文書')`],
  ['assets render',`section('assets').includes('メンテナンス')`],
  ['settings render',`settings().includes('Microsoftアカウント')&&settings().includes('settings-grid')&&settings().includes('暗号化保管庫')&&settings().includes('id="username" name="username" type="text"')&&settings().includes('autocomplete="username"')&&!settings().includes('autocomplete="off"')&&!settings().includes('表示テーマ')&&!settings().includes('試作版のブラウザ')`],
- ['version history',`docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年4月版')&&docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年10月版')`],
+ ['legacy notes preserved',`docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年4月版')&&docDetail(S.docs.find(d=>d.title==='労働条件通知書')).includes('2024年10月版')`],
  ['cross links',`docDetail(S.docs[0]).includes('冷蔵庫')&&assetDetail(S.assets[0]).includes('冷蔵庫の取扱説明書')`],
  ['filter search',`F.assets.q='DEMO-P300'; filtered('assets').length===1&&filtered('assets')[0].model==='DEMO-P300'`],
  ['filter no results',`F.assets.q='no-such-item'; filtered('assets').length===0&&section('assets').includes('記録を選択してください')`],
@@ -69,27 +69,20 @@ vm.runInContext(`
 `,ctx);
 assert.match(vm.runInContext('fields',ctx),/id="attach-input"/);assert.match(vm.runInContext('fields',ctx),/data-auto-name="title"/);assert.doesNotMatch(vm.runInContext('fields',ctx),/initialVersion|initialIssued/);
 assert.equal(await vm.runInContext(`editor({...common,cat:'取扱説明書'},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`write.region==='general'&&write.uploads[0].blob===sample&&cloud.general.manuals.at(-1).versions[0].title==='初版'&&cloud.general.manuals.at(-1).versions[0].issued===''&&cloud.general.manuals.at(-1).versions[0].files[0].id===write.uploads[0].id&&!Object.hasOwn(cloud.general.manuals.at(-1).versions[0].files[0],'blob')`,ctx),true);
+assert.equal(vm.runInContext(`write.region==='general'&&write.uploads[0].blob===sample&&cloud.general.manuals.at(-1).files.length===1&&cloud.general.manuals.at(-1).issued===''&&cloud.general.manuals.at(-1).files[0].id===write.uploads[0].id&&!Object.hasOwn(cloud.general.manuals.at(-1).files[0],'blob')`,ctx),true);
 vm.runInContext(`editRecord('docs')`,ctx);
 assert.equal(await vm.runInContext(`editor({...common,title:'架空の機密文書',cat:S.categories.docs.find(c=>c!=='取扱説明書')},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`write.region==='vault'&&write.uploads[0].blob===sample&&cloud.vault.docs.at(-1).versions[0].files[0].name==='sample.pdf'`,ctx),true);
-vm.runInContext(`editVersion(S.docs.find(d=>d.title==='架空の機密文書'))`,ctx);
-assert.match(vm.runInContext('fields',ctx),/id="attach-input"/);
-assert.equal(await vm.runInContext(`editor({title:'改訂版',issued:'',notes:''},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`write.region==='vault'&&cloud.vault.docs.at(-1).versions.length===2&&cloud.vault.docs.at(-1).versions[1].files[0].id===write.uploads[0].id`,ctx),true);
-vm.runInContext(`var doc=S.docs.find(d=>d.title==='架空の機密文書');editVersion(doc,doc.versions[0])`,ctx);
-assert.equal(await vm.runInContext(`editor({title:'初版・編集',issued:'',notes:''},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`cloud.vault.docs.at(-1).versions[0].files.length===2&&write.uploads.length===1`,ctx),true);
-console.log('PASS direct document and revision attachment callbacks preserve file metadata and storage region');
-assert.equal(vm.runInContext(`filtered('docs')[0].title==='架空の機密文書'&&filtered('history')[0].title==='参画'&&!docDetail(cloud.vault.docs.at(-1)).includes('暗号化')&&!Object.hasOwn(cloud.vault.docs.at(-1),'issuer')&&!Object.hasOwn(cloud.vault.docs.at(-1).versions[1],'start')`,ctx),true);
+assert.equal(vm.runInContext(`write.region==='vault'&&write.uploads[0].blob===sample&&cloud.vault.docs.at(-1).files[0].name==='sample.pdf'`,ctx),true);
+console.log('PASS direct document attachment callbacks preserve file metadata and storage region');
+assert.equal(vm.runInContext(`filtered('docs')[0].title==='架空の機密文書'&&filtered('history')[0].title==='参画'&&!docDetail(cloud.vault.docs.at(-1)).includes('暗号化')&&!Object.hasOwn(cloud.vault.docs.at(-1),'issuer')&&!Object.hasOwn(cloud.vault.docs.at(-1).files[0],'start')`,ctx),true);
 // The asset and manual must be persisted together in the general region, even when locked.
 vm.runInContext(`cloud.vault=null;refresh(); const previousForm=form; const prevQuery=document.querySelector; document.querySelector=id=>id.includes('select[name=status]')?{value:'使用中'}:id.includes('input[name=end]')?{closest:()=>({hidden:false})}:prevQuery(id);editRecord('assets');`,ctx);
 assert.match(vm.runInContext('fields',ctx),/取扱説明書/);assert.equal(vm.runInContext(`fields.includes('name="purchase" type="date" value="'+today()+'"')`,ctx),true);assert.match(vm.runInContext('fields',ctx),/data-auto-name="manualTitle"/);assert.doesNotMatch(vm.runInContext('fields',ctx),/name="maker"/);
 assert.equal(await vm.runInContext(`editor({title:'架空の家電',cat:'家電',model:'TEST',status:'使用中',purchase:'2026-11-01',price:'',shop:'',warranty:'',standard:'',target:'',notes:'',manualTitle:'20261203_TEST_取扱説明書'},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`write.region==='general'&&cloud.general.manuals.at(-1).title==='20261203_TEST_取扱説明書'&&!Object.hasOwn(cloud.general.assets.at(-1),'manualTitle')&&cloud.general.assets.at(-1).links[0]===cloud.general.manuals.at(-1).id&&cloud.general.manuals.at(-1).versions[0].files[0].id===write.uploads[0].id&&!Object.hasOwn(cloud.general.assets.at(-1),'maker')`,ctx),true);
+assert.equal(vm.runInContext(`write.region==='general'&&cloud.general.manuals.at(-1).title==='20261203_TEST_取扱説明書'&&!Object.hasOwn(cloud.general.assets.at(-1),'manualTitle')&&cloud.general.assets.at(-1).links[0]===cloud.general.manuals.at(-1).id&&cloud.general.manuals.at(-1).files[0].id===write.uploads[0].id&&!Object.hasOwn(cloud.general.assets.at(-1),'maker')`,ctx),true);
 vm.runInContext(`editRecord('assets',S.assets.at(-1))`,ctx);
 assert.equal(await vm.runInContext(`editor({title:'架空の家電',cat:'家電',model:'TEST',status:'使用中',purchase:'2026-11-01',price:'',shop:'',warranty:'',standard:'',target:'',notes:'',manualTarget:cloud.general.manuals.at(-1).id},[sample])`,ctx),true);
-assert.equal(vm.runInContext(`cloud.general.assets.at(-1).links.length===1&&cloud.general.manuals.at(-1).versions[0].files.length===2`,ctx),true);
+assert.equal(vm.runInContext(`cloud.general.assets.at(-1).links.length===1&&cloud.general.manuals.at(-1).files.length===2`,ctx),true);
 console.log('PASS asset and manual are saved together with locked vault; existing attachment target reused');
 vm.runInContext(`editInstruction()`,ctx);
 assert.match(vm.runInContext('fields',ctx),/name="body"/);
