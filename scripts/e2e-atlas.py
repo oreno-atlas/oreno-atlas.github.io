@@ -216,9 +216,30 @@ def add_doc(page,kind,title,pdf_name=None):
     submit(page);saved(page)
     expect(page.locator('#list-results .selected strong')).to_have_text(title)
     expect(page.locator('#detail > .panel')).to_have_count(2)
-    expect(page.locator('#detail .doc-card h2')).to_have_text('版・改訂履歴')
+    card=page.locator('#detail .doc-card')
+    expect(card.locator('h2')).to_have_text(title)
+    expect(card.locator('h3')).to_have_text('版・改訂履歴')
+    expect(card.locator('[data-action=edit]')).to_have_text('文書を編集')
+    expect(card.locator('[data-action=edit-version]')).to_have_text('版を編集')
     expect(page.locator('#detail > .panel').last).to_contain_text('関連する記録')
     if pdf_name:expect(page.locator('#detail')).to_contain_text(pdf_name)
+def check_doc_actions(page):
+    card=page.locator('.doc-card')
+    page.set_viewport_size({'width':360,'height':800})
+    assert card.evaluate('el=>el.scrollWidth<=el.clientWidth')
+    for action_name,label,target in [('delete','文書を削除','テスト説明書'),('delete-version','版を削除','初版'),('remove-file','原本を削除','manual.pdf')]:
+        button=card.locator(f'[data-action="{action_name}"]')
+        expect(button).to_be_hidden()
+        menu=card.locator('.delete-menu').filter(has=page.locator(f'[data-action="{action_name}"]'))
+        menu.locator('summary').click()
+        expect(button).to_have_text(label)
+        button.click()
+        expect(page.locator('#modal-title')).to_have_text(label)
+        expect(page.locator('#modal .modal-fields')).to_contain_text(target)
+        page.locator('#modal .modal-actions [data-action=close]').click()
+        expect(button).to_be_hidden()
+    page.set_viewport_size({'width':1280,'height':720})
+
 def preview_file(page,name,content):
     with page.context.expect_page() as opened:
         page.locator('.original-row').filter(has_text=name).locator('[data-action="preview"]').click()
@@ -304,9 +325,13 @@ with tempfile.TemporaryDirectory(prefix='atlas-e2e-') as tmp:
             page.locator('#instruction-search').fill('改訂');expect(page.locator('#instruction-results')).to_contain_text('架空の指示書');page.locator('#instruction-search').fill('存在しない');expect(page.locator('#instruction-results')).to_contain_text('指示書はありません');page.locator('#instruction-search').fill('')
             action(page,'new');page.locator('#editor [name=title]').fill('削除用指示書');page.locator('#editor [name=body]').fill('架空');submit(page);saved(page);action(page,'delete');page.locator('#confirm-yes').click();expect(page.locator('#toast')).to_contain_text('削除しました',timeout=15000);expect(page.locator('#modal')).not_to_be_visible();assert len(json.loads(graph.file('general','data.json'))['instructions'])==1
             nav(page,'assets');expect(page.locator('#connection-status')).to_have_count(0);expect(page.locator('[data-action=lock-vault]')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);assert page.locator('.toolbar .search-field').evaluate('el=>Math.abs(el.getBoundingClientRect().width-el.parentElement.getBoundingClientRect().width)<1');assert page.locator('#status-filter').evaluate('el=>parseFloat(getComputedStyle(el).paddingRight)>=30');action(page,'new');form=page.locator('#editor');form.locator('[name=title]').fill('テスト家電');expect(form.locator('[name=purchase]')).to_have_value(page.evaluate("new Date().toLocaleDateString('sv-SE')"));form.locator('[name=purchase]').fill('2024-02-01');form.locator('#attach-input').set_input_files({'name':'asset-manual.pdf','mimeType':'application/pdf','buffer':synthetic_pdf()});expect(form.locator('.attachment-list')).to_contain_text('asset-manual.pdf');form.locator('[name=model]').fill('TEST-001');form.locator('[data-auto-name=manualTitle]').click();expect(form.locator('[name=manualTitle]')).to_have_value(page.evaluate("new Date().toLocaleDateString('sv-SE').replaceAll('-','')")+'_TEST-001_');form.locator('[name=manualTitle]').fill('テスト家電の取扱説明書');assert form.locator('button[type=submit] .ico').count()==0;assert page.locator('.modal-head').evaluate("el=>getComputedStyle(el).borderBottomWidth==='0px'");assert form.locator('.drop-zone').evaluate("el=>getComputedStyle(el).backgroundColor===getComputedStyle(el.querySelector('input')).backgroundColor");form.locator('[name=price]').fill('1200');assert form.locator('[name=start], [name=owner], [name=place], [name=review]').count()==0;expect(form.locator('[name=end]')).not_to_be_visible();submit(page);saved(page);expect(page.locator('#detail')).to_contain_text('テスト家電の取扱説明書');assert page.url==origin+'/'
-            add_doc(page,'new-manual','テスト説明書','manual.pdf');expect(page.locator('[data-action=favorites], [data-action=favorite]')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);dismiss_toast(page);attach(page,b'manual sample','manual.txt');preview_file(page,'manual.txt','manual sample')
+            add_doc(page,'new-manual','テスト説明書','manual.pdf');expect(page.locator('[data-action=favorites], [data-action=favorite]')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);dismiss_toast(page);check_doc_actions(page);attach(page,b'manual sample','manual.txt');preview_file(page,'manual.txt','manual sample')
             nav(page,'history');unlock(page,create=True,remember=True);add_doc(page,'new-vault','機密テスト文書','secret.pdf');attach(page,b'private sample','secret.txt');preview_file(page,'secret.txt','private sample');add_version(page,'改訂版','revision.pdf')
             nav(page,'history');expect(page.locator('[data-action=copy-history]')).to_have_count(0);expect(page.locator('#era-filter')).to_have_count(0);expect(page.locator('input[name=sort-filter]')).to_have_count(0);action(page,'new');expect(page.locator('.date-pair [name=date]')).to_be_visible();expect(page.locator('.date-pair [name=end]')).to_be_visible();page.locator('#editor [name=title]').fill('機密テスト経歴');page.locator('#editor [name=date]').fill('2026-04');submit(page);saved(page)
+            nav(page,'home')
+            recent=page.locator('button.recent-history').filter(has_text='機密テスト経歴')
+            recent.locator('strong').click()
+            expect(page.locator('#detail h2').first).to_have_text('機密テスト経歴')
             nav(page,'assets');action(page,'links');action(page,'link-vault');page.locator('#link-form input[type=checkbox]').first.check();submit(page,'#link-form');saved(page);expect(page.locator('#detail')).to_contain_text('機密テスト文書')
             plain=graph.file('general','data.json');cipher=graph.file('vault','index.enc');assert '機密テスト'.encode() not in plain and '機密テスト'.encode() not in cipher;assert b'secret.txt' not in plain and b'secret.txt' not in cipher;assert b'secret.pdf' not in plain and b'secret.pdf' not in cipher;assert b'revision.pdf' not in plain and b'revision.pdf' not in cipher
             root=graph.find('root','mock-account-a');general_files=graph.find(graph.find(root,'general'),'manuals');vault_files=graph.find(graph.find(root,'vault'),'files');assert any(x['body']==synthetic_pdf() for x in graph.items.values() if x['parentReference']['id']==general_files);private_files=[x['body'] for x in graph.items.values() if x['parentReference']['id']==vault_files];assert len(private_files)==3 and all(b'%PDF-' not in b and b'private sample' not in b for b in private_files)
