@@ -17,28 +17,23 @@ test('document storage category does not change storage class',()=>{const s=view
 test('unknown/corrupt schema rejected',()=>{assert.throws(()=>validateGeneral({...emptyGeneral(),schema:2}));assert.throws(()=>validateVault({...emptyVault(),history:[{}]}));const g=copy(general);g.assets[0].purchase='<img>';assert.throws(()=>validateGeneral(g));g.assets[0].purchase='2024';assert.equal(validateGeneral(g),g);g.assets[0].owner='obsolete';assert.throws(()=>validateGeneral(g))});
 // Graph transport model: no Microsoft traffic, no real credentials.
 class MemoryGraph{
- constructor(){this.folders=new Map();this.items=new Map();this.counter=0;this.writes=[];this.failWrite=false;this.failRead=false;this.lockedParents=new Set()}
+ constructor(){this.folders=new Map();this.items=new Map();this.counter=0;this.writes=[];this.failWrite=false;this.failRead=false}
  async regions(){return {general:await this.folder(['general']),vault:await this.folder(['vault'])}}
  async folder(parts,create=false){const p=parts.join('/');if(create)this.folders.set(p,p);return this.folders.get(p)||null}
  async read(parent,name){if(this.failRead)throw new GraphError(403);if(!parent)return null;const f=this.items.get(parent+'/'+name);if(!f)return null;return {item:copy(f.item),bytes:f.bytes.slice(),text:()=>dec.decode(f.bytes)}}
  async meta(parent,name){return (await this.read(parent,name))?.item||null}
- async prepareIndex(parent,name,prior,folderName){
-  const current=await this.meta(parent,name);
-  if((current?.id||null)!==(prior?.id||null)||(current?.eTag||null)!==(prior?.eTag||null))throw Error('他の端末で更新されています');
-  return {originals:folderName?await this.folder([parent,folderName]):null};
- }
- async locked(parent,fn){if(this.lockedParents.has(parent))throw new GraphError(409);this.lockedParents.add(parent);try{return await fn(f=>f())}finally{this.lockedParents.delete(parent)}}
+ async readIndex(...args){return this.read(...args)}
+ async commitIndex(p,n,b,prior){if((await this.meta(p,n))?.eTag!==prior?.eTag)throw Error('他の端末で更新されています');return this.writeVerified(p,n,b,prior)}
  async writeVerified(parent,name,bytes,prior){if(this.failWrite)throw new GraphError(503);const path=parent+'/'+name,old=this.items.get(path);if((old?.item.eTag||null)!==(prior?.eTag||null))throw new GraphError(412);const item={id:old?.item.id||'file-'+(++this.counter),eTag:'tag-'+(++this.counter),name,size:bytes.length,parentReference:{id:parent}};this.items.set(path,{item,bytes:bytes.slice()});this.writes.push(path);return copy(item)}
  async remove(item){for(const [path,x] of this.items)if(x.item.id===item.id&&x.item.eTag===item.eTag)this.items.delete(path)}
 }
 const fakeStore=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v),removeItem:k=>m.delete(k)}};
 function session(graph){const c=new Cloud({storage:fakeStore()});c.graph=graph;c.ready=true;c.general=emptyGeneral();return c}
-test('new vault, general save while locked, wrong passphrase, original save/read/delete',async()=>{const graph=new MemoryGraph(),c=session(graph);await c.unlock('pass');assert(c.key&&c.vault);const original=new Blob(['synthetic original']);const d=copy(vault.docs[0]),f={id:id(99),name:'original.txt',size:original.size};d.versions[0].files.push(f);const v=copy(c.vault);v.docs.push(d);await c.save('vault',v,[{...f,blob:original}]);assert.equal(await (await c.original(d,f)).text(),'synthetic original');assert(!dec.decode(graph.items.get('vault/files/'+f.id+'.enc').bytes).includes('synthetic original'));const writes=graph.writes.length;await c.lock();assert.equal(c.vault,null);const g=copy(general);await c.save('general',g);assert.deepEqual(graph.writes.slice(writes),['general/data.json']);await assert.rejects(c.unlock('wrong'));assert.equal(c.vault,null);await c.unlock('pass');assert.equal(c.vault.docs[0].id,d.id);const v2=copy(c.vault);v2.docs=[];await c.save('vault',v2,[],[f.id]);assert.equal(await graph.read('vault/files',f.id+'.enc'),null)});
+test('new vault, general save while locked, wrong passphrase, original save/read/delete',async()=>{const graph=new MemoryGraph(),c=session(graph);await c.unlock('pass');assert(c.key&&c.vault);const original=new Blob(['synthetic original']);const d=copy(vault.docs[0]),f={id:id(99),name:'original.txt',size:original.size};d.files.push(f);const v=copy(c.vault);v.docs.push(d);await c.save('vault',v,[{...f,blob:original}]);assert.equal(await (await c.original(d,f)).text(),'synthetic original');assert(!dec.decode(graph.items.get('vault/files/'+f.id+'.enc').bytes).includes('synthetic original'));const writes=graph.writes.length;await c.lock();assert.equal(c.vault,null);const g=copy(general);await c.save('general',g);assert.deepEqual(graph.writes.slice(writes),['general/data.json']);await assert.rejects(c.unlock('wrong'));assert.equal(c.vault,null);await c.unlock('pass');assert.equal(c.vault.docs[0].id,d.id);const v2=copy(c.vault);v2.docs=[];await c.save('vault',v2,[],[f.id]);assert.equal(await graph.read('vault/files',f.id+'.enc'),null)});
 test('conflict prevents stale index overwrite, failed writes leave committed value',async()=>{const graph=new MemoryGraph(),a=session(graph),b=session(graph);await a.save('general',general);await assert.rejects(b.save('general',general),/更新/);const previous=copy(a.general);const update=copy(general);update.assets[0].title='変更済み';graph.failWrite=true;await assert.rejects(a.save('general',update));assert.deepEqual(a.general,previous);graph.failWrite=false;await a.save('general',update);assert.deepEqual(a.general,update)});
 test('read failure and corrupt encrypted index never initialize',async()=>{const graph=new MemoryGraph(),c=session(graph);graph.failRead=true;await assert.rejects(c.unlock('pass'));assert.equal(graph.writes.length,0);graph.failRead=false;const parent=await graph.folder(['vault'],true);await graph.writeVerified(parent,'index.enc',enc.encode('{}'),null);const n=graph.writes.length;await assert.rejects(c.unlock('pass'));assert.equal(graph.writes.length,n)});
 test('late unlock after lock is rejected',async()=>{const graph=new MemoryGraph(),c=session(graph);await c.unlock('pass');await c.lock();const old=graph.read.bind(graph);let resume;graph.read=async(...args)=>{await new Promise(r=>resume=r);return old(...args)};const p=c.unlock('pass');while(!resume)await new Promise(r=>setImmediate(r));await c.lock();resume();await assert.rejects(p,/ロック/);assert.equal(c.vault,null)});
 test('default Graph transport preserves the native fetch receiver',async()=>{const original=globalThis.fetch;let calls=0;try{globalThis.fetch=async function(url,opts){assert.equal(this,globalThis,'native fetch receiver');calls++;if(url.endsWith('/special/approot')){assert.equal(opts.headers.Authorization,'Bearer test-token');return Response.json({id:'root',folder:{}})}assert.equal(opts.headers?.Authorization,undefined);return new Response('test')};const graph=new Graph(async()=>'test-token');assert.equal(await graph.root(),'root');assert.equal(await (await graph.signed('https://test.1drv.com/file')).text(),'test');assert.equal(calls,2)}finally{globalThis.fetch=original}});
-test('actual Graph transport conditional session and signed URL token isolation',async()=>{const calls=[];const g=new Graph(async()=>'test-token',()=>{},async(url,opts)=>{calls.push([url,opts]);if(url.includes('createUploadSession'))return Response.json({uploadUrl:'https://test.1drv.com/upload'});if(url.includes('/upload'))return Response.json({id:'item',eTag:'next',size:3},{status:200});throw Error('unexpected')});const item=await g.replace({id:'item',eTag:'prior'},new Uint8Array([1,2,3]));assert.equal(item.eTag,'next');assert.equal(calls[0][1].headers['If-Match'],'prior');assert.equal(calls[0][1].headers.Authorization,'Bearer test-token');assert.equal(calls[1][1].headers.Authorization,undefined);assert.equal(calls[1][1].headers['Content-Range'],'bytes 0-2/3');const reject=new Graph(async()=>'test-token',()=>{},async()=>Response.json({error:{code:'preconditionFailed'}},{status:412}));await assert.rejects(reject.replace({id:'item',eTag:'prior'},new Uint8Array([1])),e=>e.status===412)});
 test('Graph read requests a signed URL in the listing and preserves final version verification',async()=>{
  const calls=[],item={id:'file',name:'data.json',eTag:'tag',size:3,parentReference:{id:'folder'}},download='https://test.1drv.com/file';
  const g=new Graph(async()=>'test-token',()=>{},async(url,opts)=>{calls.push(url);const u=new URL(url);if(u.pathname.endsWith('/children')){assert(u.searchParams.get('$select').includes('@microsoft.graph.downloadUrl'));return Response.json({value:[{...item,'@microsoft.graph.downloadUrl':download}]})}if(url===download){assert.equal(opts.headers?.Authorization,undefined);return new Response('abc')}return Response.json(item)});
@@ -46,7 +41,7 @@ test('Graph read requests a signed URL in the listing and preserves final versio
 });
 test('Graph absence requires a successful listing; failed or malformed listing never initializes',async()=>{for(const [status,body,absent] of [[200,{value:[]},true],[403,{error:{code:'accessDenied'}},false],[404,{error:{code:'itemNotFound'}},false],[404,{},false],[200,{},false],[200,{value:[{}]},false]]){const g=new Graph(async()=>'test-token',()=>{},async(url)=>{assert(new URL(url).pathname.endsWith('/children'));return Response.json(body,{status})});if(absent)assert.equal(await g.meta('folder','data.json'),null);else await assert.rejects(g.meta('folder','data.json'))}});
 test('Graph listing resolves later pages and rejects foreign or cyclic continuations',async()=>{const base='https://graph.microsoft.com/v1.0/me/drive/items/folder/children',next=base+'?$skiptoken=next',item={id:'found',name:'data.json',eTag:'tag',size:3};let calls=0;const g=new Graph(async()=>'test-token',()=>{},async(url)=>{calls++;return Response.json(url===next?{value:[item]}:{value:[],'@odata.nextLink':next})});assert.deepEqual(await g.meta('folder','data.json'),item);assert.equal(calls,2);for(const link of ['https://other.example/v1.0/me/drive/items/folder/children',base.replace('/folder/','/other/'),next]){let count=0;const bad=new Graph(async()=>'test-token',()=>{},async()=>{count++;return Response.json({value:[],'@odata.nextLink':link})});await assert.rejects(bad.meta('folder','data.json'));assert(count<=2)}});
-test('fresh app folder can initialize vault through actual Graph transport',async()=>{const items=new Map([['root',{id:'root',name:'Atlas',folder:{}}]]),body=new Map(),requests=[];let n=0;const g=new Graph(async()=>'test-token',()=>{},async(url,opts)=>{const u=new URL(url),p=decodeURIComponent(u.pathname),method=opts.method||'GET';requests.push([method,p]);if(p.endsWith('/special/approot'))return Response.json(items.get('root'));const m=p.match(/\/items\/([^/]+)(?:\/children|:\/([^/]+):\/content)?$/);assert(m,p);const parent=m[1];if(p.endsWith('/children')){assert(items.has(parent));if(method==='GET')return Response.json({value:[...items.values()].filter(x=>x.parentReference?.id===parent)});const request=JSON.parse(opts.body),item={id:'i'+(++n),name:request.name,folder:{},eTag:'tag'+n,parentReference:{id:parent}};items.set(item.id,item);return Response.json(item,{status:201})}if(method==='PUT'){const item={id:'i'+(++n),name:m[2],size:opts.body.length,eTag:'tag'+n,parentReference:{id:parent}};items.set(item.id,item);body.set(item.id,opts.body);return Response.json(item,{status:201})}if(method==='DELETE'){items.delete(parent);return new Response(null,{status:204})}throw Error('unexpected '+p)});const c=session(g);await c.load();assert.equal(c.ready,true);assert.equal(c.vaultExists,false);assert.equal(items.size,1);assert.deepEqual(requests.map(([,p])=>p),['/v1.0/me/drive/special/approot','/v1.0/me/drive/items/root/children']);await c.unlock('test-pass');assert(c.vaultExists);assert(c.key);const index=[...items.values()].find(x=>x.name==='index.enc');assert(index);assert.equal(envelope(dec.decode(body.get(index.id)),'index').format,'atlas-index-v1');assert(![...items.values()].some(x=>x.name==='atlas-write-lock'))});
+test('fresh app folder can initialize vault through actual Graph transport',async()=>{const items=new Map([['root',{id:'root',name:'Atlas',folder:{}}]]),body=new Map(),requests=[];let n=0;const g=new Graph(async()=>'test-token',()=>{},async(url,opts)=>{const u=new URL(url),p=decodeURIComponent(u.pathname),method=opts.method||'GET';requests.push([method,p]);if(p.endsWith('/special/approot'))return Response.json(items.get('root'));const m=p.match(/\/items\/([^/]+)(?:\/children|:\/([^/]+):\/content)?$/);assert(m,p);const parent=m[1];if(p.endsWith('/children')){assert(items.has(parent));if(method==='GET')return Response.json({value:[...items.values()].filter(x=>x.parentReference?.id===parent)});const request=JSON.parse(opts.body),item={id:'i'+(++n),name:request.name,folder:{},eTag:'tag'+n,parentReference:{id:parent}};items.set(item.id,item);return Response.json(item,{status:201})}if(method==='PUT'){const item={id:'i'+(++n),name:m[2],size:opts.body.length,eTag:'tag'+n,parentReference:{id:parent}};items.set(item.id,item);body.set(item.id,opts.body);return Response.json(item,{status:201})}if(method==='DELETE'){items.delete(parent);return new Response(null,{status:204})}throw Error('unexpected '+p)});const c=session(g);await c.load();assert.equal(c.ready,true);assert.equal(c.vaultExists,false);assert.equal(items.size,1);assert.deepEqual(requests.map(([,p])=>p),['/v1.0/me/drive/special/approot','/v1.0/me/drive/items/root/children']);await c.unlock('test-pass');assert(c.vaultExists);assert(c.key);const index=[...items.values()].find(x=>x.name.endsWith('-index.enc'));assert(index);assert.equal(envelope(dec.decode(body.get(index.id)),'index').format,'atlas-index-v1');assert(![...items.values()].some(x=>x.name==='atlas-write-lock'))});
 test('startup discovers both regions once and reads concurrently without writing',async()=>{
  const graph=new MemoryGraph(),c=session(graph);await graph.folder(['general'],true);await graph.folder(['vault'],true);
  const started=[],finish=[];graph.read=async(parent,name)=>{started.push([parent,name]);return new Promise(resolve=>finish.push(resolve))};
@@ -72,14 +67,7 @@ test('remembered key survives same-account redirect and silently decrypts only i
  const keys=new Map();globalThis.indexedDB={open(){const request={};queueMicrotask(()=>{request.result={close(){},transaction(){let pending=0;const tx={objectStore(){const run=(action,k,value)=>{const r={};pending++;queueMicrotask(()=>{if(action==='put')keys.set(k,value);else if(action==='delete')keys.delete(k);else r.result=keys.get(k);r.onsuccess?.();if(--pending===0)tx.oncomplete()});return r};return {get:k=>run('get',k),put:(v,k)=>run('put',k,v),delete:k=>run('delete',k)}}};return tx}};request.onsuccess()});return request}};
  try{const h=authHarness();assert.equal(await h.cloud.init({startup:true}),true);const scope=await rememberScope(id(1),h.a.homeAccountId);await h.cloud.unlock('synthetic passphrase');assert.equal(h.cloud.rememberState,'not-remembered');assert.equal(await remembered(scope),undefined);await h.cloud.rememberBrowser();assert.equal(h.cloud.rememberState,'remembered');const v=structuredClone(h.cloud.vault);v.history=copy(vault.history);await h.cloud.save('vault',v);const writes=h.graph.writes.length;await h.cloud.publishDisplay();const saved=await remembered(scope);assert(saved&&!saved.key.extractable);assert.equal(typeof saved.display,'string');assert.equal(envelope(saved.display,'display').format,'atlas-display-v1');const preview=await h.cloud.displaySnapshot();assert.deepEqual(preview.vault,v);assert.deepEqual(preview.general,h.cloud.general);h.state.cached=false;assert.equal(await h.cloud.init({startup:true}),true);assert.equal(h.cloud.rememberState,'remembered');assert.deepEqual(h.cloud.vault,v);assert(h.calls.some(([k,r])=>k==='sso'&&r.loginHint===h.a.username));await h.cloud.unlock('synthetic passphrase',false);assert.equal((await remembered(scope)).key,saved.key);h.state.mode='interaction';assert.equal(await h.cloud.init({startup:true}),'redirecting');assert.equal((await remembered(scope)).key,saved.key);h.state.mode='ok';h.state.redirect={account:h.a};assert.equal(await h.cloud.init({startup:true}),true);assert.deepEqual(h.cloud.vault,v);assert.equal(h.cloud.rememberState,'remembered');assert.equal(h.graph.writes.length,writes);await h.cloud.lock();assert.equal(h.cloud.rememberState,'not-remembered');assert.equal(await remembered(scope),undefined);assert.equal(await h.cloud.displaySnapshot(),null);assert.equal(await h.cloud.init({startup:true}),true);assert.equal(h.cloud.vault,null);assert.equal(h.graph.writes.length,writes);await h.cloud.unlock('synthetic passphrase',true);await h.cloud.logout();assert.equal(h.storage.getItem(AUTH_HINT),null);assert.equal(await remembered(scope),undefined);assert.equal(await h.cloud.init({startup:true}),false)}finally{delete globalThis.indexedDB}
 });
-function lockHarness(){
- const g=new Graph(async()=>'',()=>{},()=>{throw Error('unexpected network')});
- const lock={id:'own',name:'atlas-write-lock',folder:{childCount:0},eTag:'old'};
- g.createFolder=async()=>lock;
- g.meta=async()=>({...lock,eTag:'fresh'});
- return g;
-}
-test('failed parallel originals drain under lock without publishing the index',async()=>{
+test('failed parallel originals drain before index commit without publishing the index',async()=>{
  const graph=new MemoryGraph(),c=session(graph),files=[id(111),id(112)].map(id=>({id,blob:new Blob(['sample'])}));
  let release,notify;
  const gate=new Promise(resolve=>{release=resolve}),started=new Promise(resolve=>{notify=resolve});
@@ -93,60 +81,107 @@ test('failed parallel originals drain under lock without publishing the index',a
  const rejected=assert.rejects(job,e=>e.status===403);
  await Promise.race([started,job]);
  await new Promise(resolve=>setTimeout(resolve,0));
- assert(graph.lockedParents.has('general'));
+ assert(c.saving);
  release();await rejected;
- assert.equal(graph.lockedParents.size,0);
+ assert(!c.saving);
  assert.deepEqual(writes,files.map(f=>f.id+'.bin'));
 });
-test('index preparation overlaps requests but rejects stale writes before upload',async()=>{
- const prior={id:'i',name:'index.enc',eTag:'v1'},g=new Graph(async()=>'test');
- let finishListing,started=0,puts=0;
- g.findChildren=()=>new Promise(resolve=>{finishListing=resolve});
- g.beginReplace=async()=>{started++;return {uploadUrl:'https://test.1drv.com/upload'}};
- g.signed=async()=>{puts++;return Response.json({id:'i',eTag:'v2',size:1})};
- const job=g.prepareIndex('parent',prior.name,prior,'files');
- assert.equal(started,1);assert.equal(puts,0);
- finishListing(new Map([[prior.name,prior],['files',{id:'f',folder:{}}]]));
- const ready=await job;assert.equal(ready.originals,'f');
- await g.writeVerified('parent',prior.name,new Uint8Array([1]),prior,ready.session);
- assert.equal(started,1);assert.equal(puts,1);
- const conflict=g.prepareIndex('parent',prior.name,prior);
- finishListing(new Map([[prior.name,{...prior,eTag:'v2'}]]));
- await assert.rejects(conflict,/更新/);assert.equal(puts,1);
+test('all old attachments migrate once, preserving dates, notes and IDs',()=>{
+ const g=emptyGeneral(),doc=copy(general.manuals[0]);delete doc.files;delete doc.issued;
+ const a={id:id(320),name:'first.pdf',size:10},b={...a,id:id(321),name:'next.pdf'};
+ doc.versions=[{id:id(322),title:'前',issued:'2023-01-01',notes:'注記',files:[a]},
+  {id:id(323),title:'後',issued:'2025-10-12',notes:'',files:[b,a]}];
+ g.manuals.push(doc);validateGeneral(g);
+ assert.deepEqual(doc.files,[b,a]);assert(!('versions' in doc));assert.equal(doc.issued,'2025-10-12');
+ assert.match(doc.notes,/注記/);const before=copy(g);validateGeneral(g);assert.deepEqual(g,before);
+ assert.throws(()=>validateGeneral({...g,manuals:[{...doc,versions:[]}]}));
 });
-test('two saves, no redundant lock reads',async()=>{
- const g=lockHarness();let deletes=0,reads=0;
- g.meta=async()=>{reads++};g.remove=async()=>{deletes++};
- for(let i=0;i<2;i++)await g.locked('general',async()=>{});
- assert.equal(deletes,2);assert.equal(reads,0);
-});
-test('lost DELETE response after success does not warn or repeat data write',async()=>{
- const g=lockHarness();let writes=0;
- g.remove=async()=>{throw Error('offline')};g.meta=async()=>null;
- await g.locked('vault',m=>m(async()=>writes++));
- assert.equal(writes,1);assert.equal(g.lockCleanupWarning,false);
-});
-test('stale lock tag uses fresh conditional delete only for own empty folder',async()=>{
- for(const [id,childCount,count] of [['own',0,2],['other',0,1],['own',1,1]]){
-  const g=lockHarness(),tags=[];
-  g.meta=async()=>({id,folder:{childCount},eTag:'fresh'});
-  g.remove=async item=>{tags.push(item.eTag);if(tags.length===1)throw new GraphError(412)};
-  await g.locked('general',async()=>{});
-  assert.deepEqual(tags,['old','fresh'].slice(0,count));assert.equal(g.lockCleanupWarning,!!childCount);
+function simulatedDrive(){
+ const files=new Map(),requests=[];let seq=0;
+ function add(name,body){
+  const id='item'+(++seq);
+  const meta={name,id,eTag:'tag'+seq,parentReference:{id:'p'},...(body?{size:body.length,'@microsoft.graph.downloadUrl':'https://test.1drv.com/'+id}:{folder:{}})};
+  files.set(id,{meta,body});return meta;
  }
+ const lock=add('atlas-write-lock');
+ const legacy=add('data.json',enc.encode('legacy'));
+ const model={requests,files,legacy,lock,lose:false};
+ model.client=()=>new Graph(async()=>'fake',()=>{},async(url,opts)=>{
+  const {hostname,pathname}=new URL(url),method=opts.method||'GET',last=pathname.split('/').pop();
+  if(hostname==='test.1drv.com'){
+   assert(!opts.headers?.Authorization);return new Response(files.get(last).body);
+  }
+  requests.push(method);assert.equal(opts.headers.Authorization,'Bearer fake');
+  if(last==='children'&&method==='GET')return Response.json({value:[...files.values()].map(x=>x.meta)});
+  if(method==='POST')return Response.json(add(JSON.parse(opts.body).name),{status:201});
+  if(method==='PUT'){
+   assert.equal(new URL(url).searchParams.get('@microsoft.graph.conflictBehavior'),'fail');
+   const name=pathname.split(':/')[1];
+   if([...files.values()].some(x=>x.meta.name===name))return Response.json({},{status:409});
+   return Response.json(add(name,opts.body),{status:201});
+  }
+  const {meta}=files.get(last);
+  if(method==='GET')return Response.json(meta);
+  assert.equal(typeof opts.headers['If-Match'],'string');
+  if(opts.headers['If-Match']!==meta.eTag)return Response.json({},{status:412});
+  if(method==='DELETE'){files.delete(last);return new Response(null,{status:204})}
+  assert.equal(method,'PATCH');meta.name=JSON.parse(opts.body).name;meta.eTag='tag'+(++seq);
+  if(model.lose){model.lose=false;throw Error('lost response')}
+  return Response.json(meta);
+ });
+ return model;
+}
+test('stale legacy lock, concurrent clients, lost PATCH response and reload',async()=>{
+ const drive=simulatedDrive(),a=drive.client(),b=drive.client();
+ const read=g=>g.readIndex('p','data.json',100);
+ const write=(g,prior,s)=>g.commitIndex('p','data.json',enc.encode(s),prior,()=>{});
+ const v1=await read(a);assert.equal(v1.text(),'legacy');
+ const first=await write(a,v1.item,'first');
+ assert.equal((await read(b)).text(),'first');
+ const other=(await read(b)).item;
+ const outcomes=await Promise.allSettled([write(a,first,'A'),write(b,other,'B')]);
+ assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(outcomes.find(x=>x.status==='rejected').reason.status,412);
+ const current=await read(a);assert(['A','B'].includes(current.text()));
+ drive.lose=true;
+ await write(a,current.item,'last');
+ assert.equal((await read(drive.client())).text(),'last');
+ assert.equal(drive.requests.filter(x=>x==='PATCH').length,3);
+ assert(drive.files.has(drive.lock.id));assert(drive.files.has(drive.legacy.id));
+ drive.legacy.eTag='old client wrote';
+ await assert.rejects(read(b),/競合/);
 });
-test('uncertain write never leaves a cleanup receipt',async()=>{
- const g=lockHarness();let deletes=0;g.remove=async()=>deletes++;
- await assert.rejects(g.locked('vault',m=>m(async()=>{throw Error('timeout')})));
- assert.equal(deletes,0);assert(!g.completed('vault'));
+test('only one bootstrap can publish and missing snapshot never falls back to v1',async()=>{
+ const drive=simulatedDrive(),a=drive.client(),b=drive.client();
+ const prior=(await a.readIndex('p','data.json',100)).item;
+ const results=await Promise.allSettled([a,b].map(g=>g.commitIndex('p','data.json',enc.encode('ok'),prior,()=>{})));
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ const value=await b.readIndex('p','data.json',100);
+ drive.files.delete(value.item.id);
+ await assert.rejects(a.readIndex('p','data.json',100),/見つかりません/);
 });
-test('reload recovers completed cleanup before acquiring next lock',async()=>{
- const store=new Map();globalThis.sessionStorage={setItem:(k,v)=>store.set(k,v),getItem:k=>store.get(k),removeItem:k=>store.delete(k)};
- try{
-  const g=lockHarness();g.remove=async()=>{throw Error('offline')};
-  await g.locked('vault',async()=>{});assert(g.lockCleanupWarning);
-  const next=lockHarness(),tags=[];next.remove=async i=>tags.push(i.eTag);
-  await next.locked('vault',async()=>{});assert.deepEqual(tags,['fresh','old']);assert.equal(store.size,0);
- }finally{delete globalThis.sessionStorage}
+test('unconfirmed PATCH does not trigger a second commit',async()=>{
+ const drive=simulatedDrive(),g=drive.client(),before=await g.readIndex('p','data.json',100);
+ const first=await g.commitIndex('p','data.json',enc.encode('saved'),before.item,()=>{});
+ const fetcher=g.fetcher;
+ let attempts=0;
+ g.fetcher=(url,opts)=>{
+  if(opts.method==='PATCH'){attempts++;throw Error('interrupted')}
+  return fetcher(url,opts);
+ };
+ await assert.rejects(g.commitIndex('p','data.json',enc.encode('pending'),first,()=>{}),/interrupted/);
+ assert.equal(attempts,1);
+ assert.equal((await g.readIndex('p','data.json',100)).text(),'saved');
+});
+test('parallel save blocked locally and a shared original is retained',async()=>{
+ const g=new MemoryGraph(),c=session(g),v=copy(general),file={id:id(902),name:'x.txt',size:1};
+ v.manuals[0].files=[file];
+ v.manuals.push({...v.manuals[0],id:id(903)});
+ const action=c.save('general',v,[{...file,blob:new Blob(['x'])}]);
+ await assert.rejects(c.save('general',v),/保存中/);
+ await action;
+ const next=copy(v);next.manuals.pop();
+ await c.save('general',next,[],[file.id]);
+ assert.equal(await (await c.original(next.manuals[0],file)).text(),'x');
 });
 for(const [name,fn] of cases){await fn();console.log('PASS',name)}console.log(`${cases.length} cloud checks passed`);

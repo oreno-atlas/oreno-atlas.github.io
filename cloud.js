@@ -18,7 +18,32 @@ const str=x=>typeof x==='string', fullDate=x=>x===''||str(x)&&/^\d{4}-\d{2}-\d{2
 const check=(ok)=>{if(!ok)throw Error('保存データの形式が不正です')};
 function fields(x,required,optional=[]){as(x,[...required,...optional]);check(required.every(k=>str(x[k]))&&optional.every(k=>x[k]===undefined||str(x[k])));return x}
 function records(xs,fn){check(arr(xs));const seen=new Set();for(const x of xs){check(id(x?.id)&&!seen.has(x.id));seen.add(x.id);fn(x)}return xs}
-function docs(xs,storage){records(xs,d=>{as(d,['id','title','cat','issuer','owner','review','notes','links','favorite','versions','storage','recordedAt']);check(d.storage===storage&&['title','cat','review','notes'].every(k=>str(d[k]))&&['issuer','owner','recordedAt'].every(k=>d[k]===undefined||str(d[k]))&&ids(d.links)&&(d.favorite===undefined||typeof d.favorite==='boolean'));check(fullDate(d.review));if(storage==='manual')check(d.cat==='取扱説明書'&&d.links.length===0);records(d.versions,v=>{as(v,['id','title','start','end','issued','notes','files','recordedAt']);check(['title','issued','notes'].every(k=>str(v[k]))&&(v.recordedAt===undefined||str(v.recordedAt)));check(fullDate(v.start??'')&&fullDate(v.end??'')&&fullDate(v.issued));records(v.files,f=>{as(f,['id','name','size']);check(str(f.name)&&/\.(pdf|png|jpe?g|webp|txt)$/i.test(f.name)&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=30*1024*1024)})})})}
+function docs(xs,storage){records(xs,d=>{as(d,['id','title','cat','issuer','owner','review','notes','links','favorite','versions','files','issued','storage','recordedAt']);check(d.storage===storage&&['title','cat','review','notes'].every(k=>str(d[k]))&&['issuer','owner','recordedAt'].every(k=>d[k]===undefined||str(d[k]))&&ids(d.links)&&(d.favorite===undefined||typeof d.favorite==='boolean'));check(fullDate(d.review));if(storage==='manual')check(d.cat==='取扱説明書'&&d.links.length===0);
+ const file=f=>{as(f,['id','name','size']);check(str(f.name)&&/\.(pdf|png|jpe?g|webp|txt)$/i.test(f.name)&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=30*1024*1024)};
+ if(Object.hasOwn(d,'versions')){
+  check(!Object.hasOwn(d,'files')&&!Object.hasOwn(d,'issued'));
+  records(d.versions,v=>{as(v,['id','title','start','end','issued','notes','files','recordedAt']);check(['title','issued','notes'].every(k=>str(v[k]))&&(v.recordedAt===undefined||str(v.recordedAt)));check(fullDate(v.start??'')&&fullDate(v.end??'')&&fullDate(v.issued));records(v.files,file)});
+  const date=v=>v.issued||v.recordedAt||v.start||'';
+  const all=[...d.versions].reverse().sort((a,b)=>date(b).localeCompare(date(a)));
+  const seen=new Map(),notes=[];
+  for(const v of all){
+   const context=[v.title==='初版'?'':v.title,v.issued,v.start,v.end,v.notes].filter(Boolean);
+   if(context.length)notes.push([...context,...v.files.map(f=>f.name)].join(' / '));
+   for(const f of v.files){
+    const old=seen.get(f.id);
+    check(!old||old.size===f.size&&old.name===f.name);
+    seen.set(f.id,f);
+   }
+  }
+  d.issued=all[0]?.issued||all[0]?.start||'';
+  d.recordedAt=d.recordedAt||all[0]?.recordedAt||'';
+  if(notes.length)d.notes=[d.notes,...notes].filter(Boolean).join('\n');
+  d.files=[...seen.values()];
+  delete d.versions;
+ }
+ check(fullDate(d.issued??''));
+ records(d.files,file);
+})}
 export function validateGeneral(g){as(g,['schema','categories','assets','manuals','instructions']);if(g.instructions!==undefined)records(g.instructions,x=>{fields(x,['id','title','body','updatedAt']);check(x.title.trim().length>0&&x.title.length<=200&&x.body.length<=200000&&Number.isFinite(Date.parse(x.updatedAt))) });check(g.schema===1);as(g.categories,['assets']);check(strings(g.categories.assets));docs(g.manuals,'manual');records(g.assets,a=>{as(a,['id','title','cat','maker','model','status','purchase','end','price','shop','warranty','standard','target','notes','links','tasks','events']);check(['title','cat','model','status','purchase','end','price','shop','warranty','standard','target','notes'].every(k=>str(a[k]))&&(a.maker===undefined||str(a.maker))&&ids(a.links));check(purchase(a.purchase)&&fullDate(a.end)&&fullDate(a.warranty)&&amount(a.price)&&period(a.target)&&period(a.standard)&&['使用中','保管中','譲渡済み','売却済み','廃棄済み'].includes(a.status));records(a.tasks,t=>{fields(t,['id','title','interval','last','next','notes']);check(period(t.interval)&&fullDate(t.last)&&fullDate(t.next))});records(a.events,e=>{fields(e,['id','title','date','type','cost','notes']);check(fullDate(e.date)&&e.date&&amount(e.cost))})});return g}
 export function validateVault(v){as(v,['schema','categories','docs','history','assetLinks']);check(v.schema===1);as(v.categories,['docs','history']);check(strings(v.categories.docs)&&strings(v.categories.history)&&!v.categories.docs.includes('取扱説明書'));docs(v.docs,'vault');records(v.history,h=>{as(h,['id','title','cat','date','end','notes','links']);check(['title','cat','date','end','notes'].every(k=>str(h[k]))&&ids(h.links)&&month(h.date)&&(h.end===''||month(h.end)))});check(v.assetLinks&&typeof v.assetLinks==='object'&&!arr(v.assetLinks)&&Object.entries(v.assetLinks).every(([k,x])=>id(k)&&ids(x)));return v}
 export function view(g,v){g=g||emptyGeneral();return {schema:1,categories:{assets:copy(g.categories.assets),docs:['取扱説明書',...(v?.categories.docs||[])],history:copy(v?.categories.history||defaults.history)},docs:copy([...g.manuals,...(v?.docs||[])]),history:copy(v?.history||[]),instructions:copy(g.instructions||[]),assets:copy(g.assets).map(a=>({...a,links:[...a.links,...(v?.assetLinks[a.id]||[])]}))}}
@@ -114,7 +139,7 @@ export class Cloud{
  }
  async login(select=false){if(!select)return this.init({interactive:true});if(!this.auth){try{await this.init()}catch(e){if(!this.auth)throw e}}if(!this.auth)throw Error('Client IDを登録してください');await this.redirect(this.auth,this.account,true,null);return 'redirecting'}
  async logout(){const auth=this.auth,account=this.account,client=this.client,pinned=this.storage.getItem(PIN),scope=this.scope;this.clear();this.storage.removeItem(PIN);this.storage.removeItem(AUTH_HINT);this.storage.setItem(AUTH_REV,crypto.randomUUID());sessionStorage.removeItem(INTENT);sessionStorage.removeItem(AUTO_RECONNECT);this.signal('account');if(pinned)await forget(scope||await rememberScope(client,pinned));if(auth&&account)await auth.logoutRedirect({account,postLogoutRedirectUri:rootURL()})}
- async load(onProgress=()=>{}){const graph=this.graph,epoch=this.epoch,vaultEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch)throw Error('接続が変更されました')};const rememberedJob=this.scope?remembered(this.scope).catch(()=>undefined):Promise.resolve(undefined);const {general,vault}=await graph.regions();const generalJob=graph.read(general,'data.json',5_000_000);const vaultJob=graph.read(vault,'index.enc',8_000_000).then(value=>({value}),error=>({error,failed:true}));const read=await generalJob;guard();const g=read?validateGeneral(JSON.parse(read.text())):emptyGeneral();this.general=g;this.refs.general=read?.item||null;this.parents.general=general;this.ready=true;this.vaultExists=null;onProgress();const vaultResult=await vaultJob;guard();if(vaultResult.failed)throw vaultResult.error;const index=vaultResult.value;if(index)envelope(index.text(),'index');this.parents.vault=vault;this.vaultExists=!!index;if(!this.vaultExists||!this.scope||vaultEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope))){this.rememberState='not-remembered';return}const vEpoch=this.vaultEpoch;try{const saved=await rememberedJob;guard();if(vEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope)))return;this.rememberState=saved?'unavailable':'not-remembered';if(saved)await this.unlock(null,false,saved,index)}catch{if(epoch===this.epoch&&(vEpoch===this.vaultEpoch||vEpoch+1===this.vaultEpoch)&&!this.storage.getItem(lockMarker(this.scope)))this.rememberState='unavailable';/* A remembered key never initializes or overwrites a vault. */}}
+ async load(onProgress=()=>{}){const graph=this.graph,epoch=this.epoch,vaultEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch)throw Error('接続が変更されました')};const rememberedJob=this.scope?remembered(this.scope).catch(()=>undefined):Promise.resolve(undefined);const {general,vault}=await graph.regions();const generalJob=graph.readIndex(general,'data.json',5_000_000);const vaultJob=graph.readIndex(vault,'index.enc',8_000_000).then(value=>({value}),error=>({error,failed:true}));const read=await generalJob;guard();const g=read?validateGeneral(JSON.parse(read.text())):emptyGeneral();this.general=g;this.refs.general=read?.item||null;this.parents.general=general;this.ready=true;this.vaultExists=null;onProgress();const vaultResult=await vaultJob;guard();if(vaultResult.failed)throw vaultResult.error;const index=vaultResult.value;if(index)envelope(index.text(),'index');this.parents.vault=vault;this.vaultExists=!!index;if(!this.vaultExists||!this.scope||vaultEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope))){this.rememberState='not-remembered';return}const vEpoch=this.vaultEpoch;try{const saved=await rememberedJob;guard();if(vEpoch!==this.vaultEpoch||this.storage.getItem(lockMarker(this.scope)))return;this.rememberState=saved?'unavailable':'not-remembered';if(saved)await this.unlock(null,false,saved,index)}catch{if(epoch===this.epoch&&(vEpoch===this.vaultEpoch||vEpoch+1===this.vaultEpoch)&&!this.storage.getItem(lockMarker(this.scope)))this.rememberState='unavailable';/* A remembered key never initializes or overwrites a vault. */}}
 
  async displaySnapshot(){
   const client=this.client,account=this.storage.getItem(PIN),rev=this.storage.getItem(AUTH_REV),event=this.storage.getItem(EVENT);
@@ -131,20 +156,20 @@ export class Cloud{
   const at=Date.now(),value={format:'atlas-display-v1',confirmedAt:at,general:copy(general),vault:copy(vault)};
   const saved=await remembered(scope);if(saved?.salt===salt&&current())await writeDisplay(scope,saved,value,at,current)}catch{/* Optional cache must never break a confirmed operation. */}
  }
- async inspectVault(){const graph=this.graph,epoch=this.epoch;const parent=await graph.folder(['vault']);const read=await graph.read(parent,'index.enc',8_000_000);if(epoch!==this.epoch)throw Error('接続が変更されました');if(read)envelope(read.text(),'index');this.parents.vault=parent;this.vaultExists=!!read;return read}
+ async inspectVault(){const graph=this.graph,epoch=this.epoch;const parent=await graph.folder(['vault']);const read=await graph.readIndex(parent,'index.enc',8_000_000);if(epoch!==this.epoch)throw Error('接続が変更されました');if(read)envelope(read.text(),'index');this.parents.vault=parent;this.vaultExists=!!read;return read}
  async unlock(pass,keep=false,saved=null,discovered=undefined){const epoch=this.epoch,vEpoch=++this.vaultEpoch,scope=this.scope,event=this.storage.getItem(EVENT);const guard=()=>{if(epoch!==this.epoch||vEpoch!==this.vaultEpoch||this.storage.getItem(EVENT)!==event||saved&&this.storage.getItem(lockMarker(scope)))throw Error('保管庫がロックされました')};const read=discovered===undefined?await this.inspectVault():discovered;guard();const salt=read?envelope(read.text(),'index').salt:freshSalt();if(saved&&(!read||saved.salt!==salt))throw Error('保管庫が変更されています');const key=saved?.key||await derive(pass,salt);guard();const value=read?validateVault(await openJSON(read.text(),key,salt)):emptyVault();guard();if(!read){if(saved)throw Error('保管庫がありません');await this.writeIndex('vault',value,null,key,salt);guard();this.vaultExists=true}else this.refs.vault=read.item;if(keep){await remember(scope,key,salt);try{guard();this.storage.removeItem(lockMarker(scope))}catch(e){await forget(scope);throw e}}guard();this.key=key;this.salt=salt;this.vault=value;if(keep||saved)this.rememberState='remembered';else if(this.rememberState==='unknown')this.rememberState='not-remembered';return true}
  async rememberBrowser(){const {scope,key,salt,epoch,vaultEpoch}=this,event=this.storage.getItem(EVENT);if(!scope||!key||!this.vault)throw Error('保管庫を解除してください');await remember(scope,key,salt);if(epoch!==this.epoch||vaultEpoch!==this.vaultEpoch||event!==this.storage.getItem(EVENT)){await forget(scope);throw Error('保管庫がロックされました')}this.storage.removeItem(lockMarker(scope));this.rememberState='remembered'}
  lock({notify=true,forgetKey=true}={}){this.vaultEpoch++;this.vault=null;this.key=null;this.salt=null;this.refs.vault=null;this.rememberState='not-remembered';const scope=this.scope;if(forgetKey&&scope){try{this.storage.setItem(lockMarker(scope),'1')}catch{}}if(notify)this.signal('lock');return forgetKey&&scope?forget(scope):Promise.resolve()}
- async writeIndex(region,value,expected,key=this.key,salt=this.salt,newFiles=[],removed=[]){this.cleanupWarning=false;const graph=this.graph,epoch=this.epoch;const isVault=region==='vault';const vEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch||isVault&&vEpoch!==this.vaultEpoch)throw Error('接続または保管庫が変更されました')};guard();const parent=await graph.folder([region],true),name=isVault?'index.enc':'data.json';guard();const text=isVault?await sealJSON(validateVault(value),key,salt):json(validateGeneral(value));guard();const bytes=enc.encode(text);if(bytes.length>(isVault?8_000_000:5_000_000))throw Error('管理情報の容量上限を超えています');const receipt=await graph.locked(parent,async mutate=>{guard();
+ async writeIndex(region,value,expected,key=this.key,salt=this.salt,newFiles=[],removed=[]){this.cleanupWarning=false;const graph=this.graph,epoch=this.epoch;const isVault=region==='vault';const vEpoch=this.vaultEpoch;const guard=()=>{if(epoch!==this.epoch||isVault&&vEpoch!==this.vaultEpoch)throw Error('接続または保管庫が変更されました')};guard();const parent=await graph.folder([region],true),name=isVault?'index.enc':'data.json';guard();const text=isVault?await sealJSON(validateVault(value),key,salt):json(validateGeneral(value));guard();const bytes=enc.encode(text);if(bytes.length>(isVault?8_000_000:5_000_000))throw Error('管理情報の容量上限を超えています');guard();
    const folderName=isVault?'files':'manuals';
-   const prepared=await graph.prepareIndex(parent,name,expected,newFiles.length||removed.length?folderName:null);
+
    guard();
    if(newFiles.length){
-    const originals=prepared.originals||await graph.folder([region,folderName],true);
+    const originals=await graph.folder([region,folderName],true);
     const upload=async f=>{
-     guard();const raw=new Uint8Array(await f.blob.arrayBuffer());const body=isVault?enc.encode(await seal(raw,key,salt,'original',f.id)):raw;guard();const filename=f.id+(isVault?'.enc':'.bin');try{await mutate(()=>graph.writeVerified(originals,filename,body,null))}catch(error){if(!(error instanceof GraphError&&[409,412].includes(error.status)))throw error;const existing=await graph.read(originals,filename);if(!existing)throw error;const previous=isVault?await unseal(existing.text(),key,salt,'original',f.id):existing.bytes;if(previous.length!==raw.length||!previous.every((n,i)=>n===raw[i]))throw Error('原本IDが競合しています')}
+     guard();const raw=new Uint8Array(await f.blob.arrayBuffer());const body=isVault?enc.encode(await seal(raw,key,salt,'original',f.id)):raw;guard();const filename=f.id+(isVault?'.enc':'.bin');try{await graph.writeVerified(originals,filename,body)}catch(error){if(!(error instanceof GraphError&&[409,412].includes(error.status)))throw error;const existing=await graph.read(originals,filename);if(!existing)throw error;const previous=isVault?await unseal(existing.text(),key,salt,'original',f.id):existing.bytes;if(previous.length!==raw.length||!previous.every((n,i)=>n===raw[i]))throw Error('原本IDが競合しています')}
     };
-    // Keep concurrency bounded and drain both writes before releasing the lock.
+    // Keep concurrency bounded and drain both writes before reporting failure.
     for(let i=0;i<newFiles.length;i+=2){
      const results=await Promise.allSettled(newFiles.slice(i,i+2).map(upload));
      const failure=results.find(r=>r.status==='rejected');
@@ -152,8 +177,24 @@ export class Cloud{
     }
    }
    guard();
-   const item=await mutate(()=>graph.writeVerified(parent,name,bytes,expected,prepared.session));
-   if(removed.length){const originals=prepared.originals||await graph.folder([region,folderName]).catch(()=>{this.cleanupWarning=true;return null});for(const id of removed){try{const file=originals&&await graph.meta(originals,id+(isVault?'.enc':'.bin'));if(file)await mutate(()=>graph.remove(file))}catch{this.cleanupWarning=true;/* The committed index remains valid. */}}}return item});guard();this.lockCleanupWarning=!!graph.lockCleanupWarning;this.refs[region]=receipt;this.parents[region]=parent;if(region!=='vault'||this.key)this[region]=copy(value);return receipt}
- async save(region,value,files=[],removed=[]){if(!this.ready||region==='vault'&&!this.key)throw Error('保存先が利用できません');return this.writeIndex(region,value,this.refs[region],this.key,this.salt,files,removed)}
+   const receipt=await graph.commitIndex(parent,name,bytes,expected,guard);
+   guard();
+   const retained=new Set((isVault?value.docs:value.manuals).flatMap(d=>d.files.map(f=>f.id)));
+   const obsolete=removed.filter(id=>!retained.has(id));
+   if(obsolete.length){
+    try{
+     const folder=await graph.folder([region,folderName]);
+     for(const id of obsolete){
+      guard();
+      const file=folder&&await graph.meta(folder,id+(isVault?'.enc':'.bin'));
+      if(file)await graph.remove(file);
+     }
+    }catch{this.cleanupWarning=true}
+   }
+   guard();this.refs[region]=receipt;this.parents[region]=parent;if(region!=='vault'||this.key)this[region]=copy(value);return receipt}
+ async save(region,value,files=[],removed=[]){if(!this.ready||region==='vault'&&!this.key)throw Error('保存先が利用できません');if(this.saving)throw Error('保存中です');
+  this.saving=true;
+  try{return await this.writeIndex(region,value,this.refs[region],this.key,this.salt,files,removed)}
+  finally{this.saving=false}}
  async original(doc,f){const graph=this.graph,epoch=this.epoch,vEpoch=this.vaultEpoch,isVault=doc.storage==='vault',key=this.key,salt=this.salt;const guard=()=>{if(epoch!==this.epoch||isVault&&(vEpoch!==this.vaultEpoch||!key))throw Error('接続または保管庫が変更されました')};guard();const parent=await graph.folder([isVault?'vault':'general',isVault?'files':'manuals']);const file=await graph.read(parent,f.id+(isVault?'.enc':'.bin'));guard();if(!file)throw Error('原本が見つかりません');const bytes=isVault?await unseal(file.text(),key,salt,'original',f.id):file.bytes;guard();if(bytes.length!==f.size)throw Error('原本のサイズが一致しません');return new Blob([bytes])}
 }
