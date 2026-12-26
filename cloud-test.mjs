@@ -22,6 +22,11 @@ class MemoryGraph{
  async folder(parts,create=false){const p=parts.join('/');if(create)this.folders.set(p,p);return this.folders.get(p)||null}
  async read(parent,name){if(this.failRead)throw new GraphError(403);if(!parent)return null;const f=this.items.get(parent+'/'+name);if(!f)return null;return {item:copy(f.item),bytes:f.bytes.slice(),text:()=>dec.decode(f.bytes)}}
  async meta(parent,name){return (await this.read(parent,name))?.item||null}
+ async prepareIndex(parent,name,prior,folderName){
+  const current=await this.meta(parent,name);
+  if((current?.id||null)!==(prior?.id||null)||(current?.eTag||null)!==(prior?.eTag||null))throw Error('他の端末で更新されています');
+  return {originals:folderName?await this.folder([parent,folderName]):null};
+ }
  async locked(parent,fn){if(this.lockedParents.has(parent))throw new GraphError(409);this.lockedParents.add(parent);try{return await fn(f=>f())}finally{this.lockedParents.delete(parent)}}
  async writeVerified(parent,name,bytes,prior){if(this.failWrite)throw new GraphError(503);const path=parent+'/'+name,old=this.items.get(path);if((old?.item.eTag||null)!==(prior?.eTag||null))throw new GraphError(412);const item={id:old?.item.id||'file-'+(++this.counter),eTag:'tag-'+(++this.counter),name,size:bytes.length,parentReference:{id:parent}};this.items.set(path,{item,bytes:bytes.slice()});this.writes.push(path);return copy(item)}
  async remove(item){for(const [path,x] of this.items)if(x.item.id===item.id&&x.item.eTag===item.eTag)this.items.delete(path)}
@@ -74,6 +79,41 @@ function lockHarness(){
  g.meta=async()=>({...lock,eTag:'fresh'});
  return g;
 }
+test('failed parallel originals drain under lock without publishing the index',async()=>{
+ const graph=new MemoryGraph(),c=session(graph),files=[id(111),id(112)].map(id=>({id,blob:new Blob(['sample'])}));
+ let release,notify;
+ const gate=new Promise(resolve=>{release=resolve}),started=new Promise(resolve=>{notify=resolve});
+ const writes=[];
+ graph.writeVerified=async(parent,name)=>{
+  writes.push(name);
+  if(name===files[0].id+'.bin')throw new GraphError(403);
+  notify();await gate;
+ };
+ const job=c.save('general',copy(general),files);
+ const rejected=assert.rejects(job,e=>e.status===403);
+ await Promise.race([started,job]);
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert(graph.lockedParents.has('general'));
+ release();await rejected;
+ assert.equal(graph.lockedParents.size,0);
+ assert.deepEqual(writes,files.map(f=>f.id+'.bin'));
+});
+test('index preparation overlaps requests but rejects stale writes before upload',async()=>{
+ const prior={id:'i',name:'index.enc',eTag:'v1'},g=new Graph(async()=>'test');
+ let finishListing,started=0,puts=0;
+ g.findChildren=()=>new Promise(resolve=>{finishListing=resolve});
+ g.beginReplace=async()=>{started++;return {uploadUrl:'https://test.1drv.com/upload'}};
+ g.signed=async()=>{puts++;return Response.json({id:'i',eTag:'v2',size:1})};
+ const job=g.prepareIndex('parent',prior.name,prior,'files');
+ assert.equal(started,1);assert.equal(puts,0);
+ finishListing(new Map([[prior.name,prior],['files',{id:'f',folder:{}}]]));
+ const ready=await job;assert.equal(ready.originals,'f');
+ await g.writeVerified('parent',prior.name,new Uint8Array([1]),prior,ready.session);
+ assert.equal(started,1);assert.equal(puts,1);
+ const conflict=g.prepareIndex('parent',prior.name,prior);
+ finishListing(new Map([[prior.name,{...prior,eTag:'v2'}]]));
+ await assert.rejects(conflict,/更新/);assert.equal(puts,1);
+});
 test('two saves, no redundant lock reads',async()=>{
  const g=lockHarness();let deletes=0,reads=0;
  g.meta=async()=>{reads++};g.remove=async()=>{deletes++};
