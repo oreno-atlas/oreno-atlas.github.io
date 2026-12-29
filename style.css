@@ -71,7 +71,7 @@ dialog[open]:has(#editor){height:calc(100dvh - 24px)}
 @media(max-width:640px){dialog[open]:has(#editor){height:calc(100dvh - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}}
 
 /* Shared filename suggestions, using the same controls as the rest of the form. */
-.name-input{display:flex;align-items:stretch;gap:8px;min-width:0}.name-input input{flex:1;min-width:0;width:0}.name-input .btn{flex:none;font-size:12px}.manual-name{min-width:0}
+.name-input{display:flex;align-items:stretch;gap:8px;min-width:0}.name-input input{flex:1;min-width:0;width:0}.name-input .btn{flex:none;font-size:12px}
 
 .settings-version{display:flex;justify-content:center}.instruction-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:inherit;line-height:1.6;margin:0;padding:14px;background:var(--bg);border-radius:var(--radius-md);min-height:80px}.instruction-actions{margin-bottom:12px}.instruction-editor{min-height: min(48dvh,440px);font-family:inherit;line-height:1.5;resize:vertical}.instruction-panel{min-width:0}
 @media (min-width:641px) and (max-width:800px){.header-inner{gap:10px;padding-inline:14px}.header nav{gap:5px}.header .nav-link{gap:4px;padding-inline:3px;font-size:13px}.header .nav-link .ico{width:17px;height:17px}.header-actions{gap:2px}.header-actions .icon-btn{width:34px}}
